@@ -1,0 +1,21 @@
+[package]
+name = "flowstate-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+
+[[bin]]
+name = "flow"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+forge-core = { path = "../core" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+
+

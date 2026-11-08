@@ -1,0 +1,11 @@
+[package]
+name = "forge-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
