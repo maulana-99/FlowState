@@ -15,11 +15,16 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction, postgres::PgPoolOptions};
 use std::{collections::{BTreeMap, BTreeSet}, net::SocketAddr, sync::Arc};
 use tokio::sync::Semaphore;
+use subtle::ConstantTimeEq;
+
+#[cfg(test)]
+mod setup_tests;
 
 #[derive(Clone)]
 struct App {
     db: PgPool,
     password_jobs: Arc<Semaphore>,
+    bootstrap_hash: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy)]
@@ -131,9 +136,53 @@ async fn lock_repo(app: &App, owner: &str, name: &str) -> Result<Transaction<'st
         .bind(owner).bind(name).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     Ok(tx)
 }
-async fn setup(State(app): State<App>, Json(body): Json<Credentials>) -> Result<impl IntoResponse> {
-    if !slug(&body.username) || !(12..=256).contains(&body.password.len()) { return Err(BAD); }
+const BOOTSTRAP_HEADER: &str = "x-flowstate-bootstrap-secret";
+const BOOTSTRAP_DENIED: ApiError = ApiError(StatusCode::FORBIDDEN, "forbidden", "valid bootstrap authorization required");
+
+fn bootstrap_digest(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some(Sha256::digest(value.as_bytes()).into())
+}
+
+fn bootstrap_config(value: std::result::Result<String, std::env::VarError>)
+    -> std::result::Result<Option<[u8; 32]>, &'static str> {
+    match value {
+        Ok(value) => bootstrap_digest(&value).map(Some).ok_or("invalid FORGE_BOOTSTRAP_SECRET configuration"),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err("invalid FORGE_BOOTSTRAP_SECRET configuration"),
+    }
+}
+
+async fn prepare_app(db: PgPool, bootstrap_hash: Option<[u8; 32]>)
+    -> std::result::Result<App, &'static str> {
+    let app = App { db, bootstrap_hash, password_jobs: Arc::new(Semaphore::new(4)) };
+    if setup_required(&app).await.map_err(|_| "setup state check failed")? && app.bootstrap_hash.is_none() {
+        return Err("FORGE_BOOTSTRAP_SECRET is required for initial setup");
+    }
+    Ok(app)
+}
+
+fn authorize_bootstrap(app: &App, headers: &HeaderMap) -> Result<()> {
+    let mut values = headers.get_all(BOOTSTRAP_HEADER).iter();
+    let provided = values.next().and_then(|value| value.to_str().ok())
+        .and_then(bootstrap_digest).ok_or(BOOTSTRAP_DENIED)?;
+    if values.next().is_some() { return Err(BOOTSTRAP_DENIED); }
+    let expected = app.bootstrap_hash.as_ref().ok_or(BOOTSTRAP_DENIED)?;
+    if !bool::from(expected.ct_eq(&provided)) { return Err(BOOTSTRAP_DENIED); }
+    Ok(())
+}
+
+async fn setup_no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn setup(State(app): State<App>, headers: HeaderMap, Json(body): Json<Credentials>) -> Result<impl IntoResponse> {
     if !setup_required(&app).await? { return Err(CONFLICT); }
+    authorize_bootstrap(&app, &headers)?;
+    if !slug(&body.username) || !(12..=256).contains(&body.password.len()) { return Err(BAD); }
     let permit = app.password_jobs.clone().try_acquire_owned().map_err(|_| busy())?;
     let hash = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -358,12 +407,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if !bind.ip().is_loopback() {
         return Err("FORGE_BIND must be loopback; expose the server through a local TLS reverse proxy".into());
     }
+    // Validate supplied configuration before any database connection or migration.
+    let bootstrap_hash = bootstrap_config(std::env::var("FORGE_BOOTSTRAP_SECRET"))?;
     let url = std::env::var("DATABASE_URL")?;
     let db = PgPoolOptions::new().max_connections(10).connect(&url).await.map_err(|_|"database connection failed")?;
     sqlx::migrate!().run(&db).await.map_err(|_|"database migration failed")?;
-    let app = Router::new()
+    // Empty databases must fail closed before opening an HTTP listener.
+    let app = app_router(prepare_app(db, bootstrap_hash).await?);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    axum::serve(listener,app).await?;
+    Ok(())
+}
+
+fn app_router(app: App) -> Router {
+    Router::new()
         .route("/api/v1/setup/status",get(setup_status))
-        .route("/api/v1/setup",post(setup))
+        .route("/api/v1/setup",post(setup).layer(axum::middleware::map_response(setup_no_store)))
         .route("/api/v1/tokens",get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{token_id}",axum::routing::delete(revoke_token))
         .route("/api/v1/me",get(me))
@@ -378,10 +437,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/repos/{owner}/{name}/prs/{number}/merge",post(merge_pr))
         .route("/api/v1/repos/{owner}/{name}/prs/{number}",get(show_pr))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
-        .with_state(App { db, password_jobs: Arc::new(Semaphore::new(4)) });
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    axum::serve(listener,app).await?;
-    Ok(())
+        .with_state(app)
 }
 
 

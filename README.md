@@ -39,6 +39,30 @@ npm run dev -- -p 3100
 
 `DATABASE_URL` is required; do not paste its value into docs/logs. Server rejects non-loopback binds. **Startup runs SQLx migrations before listening; migration 0002 deletes existing sessions on first application.** Review schema/backup/recovery before using valuable data. `FLOWSTATE_API_URL` defaults to loopback; treat the Next rewrite as build configuration until verified otherwise. CSS fetches Google Fonts, so the UI is not fully offline. No explicit health/readiness or graceful-shutdown handler is present.
 
+## First-owner setup (operator only)
+
+Before starting against an empty database, securely supply `FORGE_BOOTSTRAP_SECRET`: a CSPRNG-generated 32-byte value encoded as exactly **64 lowercase hexadecimal characters**. There is no default, automatic generation, trimming or fallback. Do not reuse an account password. Keep it out of shell history, files in this workspace, logs, screenshots, URLs and `NEXT_PUBLIC_*` variables. Use a trusted operator secret-injection mechanism and transfer it to the setup browser only over a trusted channel.
+
+- A supplied malformed, empty or non-Unicode value aborts startup before database access. An absent value aborts startup if accounts are empty, after migrations but **before listening**. This does not prevent migration side effects; review the migration warning above.
+- Open the trusted web UI, enter the operator bootstrap secret and choose the first owner's username/password. The UI sends the secret only in `X-FlowState-Bootstrap-Secret` on `POST /api/v1/setup`; the JSON body remains `{username,password}`. It keeps the input in memory and clears it after every attempt, without browser storage. Do not allow browser/password-manager persistence of this operator secret.
+- If a setup response is lost or unreadable, or setup returns `409`/a server error, the UI checks initialization status without repeating setup. An initialized instance switches to login without claiming that this attempt created the account. If the status check also fails, the UI explains the uncertain outcome and asks you to reload to check before retrying; the bootstrap input is still cleared.
+- Missing, incorrect, malformed or repeated bootstrap headers receive the same `403`. Successful setup returns `201 {username}` without a session; sign in separately. Once any account exists, setup returns `409` regardless of bootstrap authorization for a valid JSON credentials body. Framework JSON/body-limit errors may occur before that check. Setup responses carry `Cache-Control: no-store`.
+- The server retains only the SHA-256 bootstrap digest in application state and compares with a constant-time primitive. PostgreSQL table locking and a transactional recheck ensure only one setup winner, including competing authorized requests.
+- Remove the bootstrap configuration after successful setup and restart. Initialized databases can start without it and remain closed to setup. “One-time” means **while accounts are nonempty**, not a permanent install marker: deleting/restoring all accounts reopens bootstrap only when a secret is configured. Without one, startup fails and runtime setup remains forbidden. There is no new migration or recovery/provisioning API.
+- Keep the listener loopback-only and external access HTTPS. A reverse proxy must forward the operator's header, **never inject it for every visitor**, and redact that header and request bodies from proxy/APM logs. Do not treat Host/Forwarded/client-IP claims as authorization. This control does not close the other production gates below.
+
+### Setup regression checks
+
+With dependencies already provisioned, run from the root:
+
+```powershell
+cargo test --workspace --locked --offline
+node --test apps/web/src/app/*.test.mjs
+cargo build --workspace --locked --offline
+```
+
+Server tests require native PostgreSQL `initdb` and `pg_ctl` on PATH. They fail (not silently skip) if unavailable. Each database test creates its own new cluster under the OS temporary directory with loopback-only, ephemeral-port **trust authentication**, never using `DATABASE_URL` or an existing service. Run only on a trusted development machine; other local users could access those disposable fixtures. Clusters stop on fixture drop; unique `flowstate-setup-test-*` directories are retained for inspection, not deleted automatically. These tests are not a production-database or backup/restore drill. Client request/submission-controller tests require Node.js with native TypeScript stripping (Node 22.18+). The page invokes the tested controller, but these are not browser E2E and do not replace browser interaction checks. Run `npm run build` from `apps/web/` for the production web build; do not supply real secret-bearing environment files to verification builds.
+
 ## CLI and current scope
 
 After build use `target/debug/flow` (`target\debug\flow.exe` on Windows), or an independently installed `flow`. `--server`/`FORGE_SERVER` selects an origin (default `http://127.0.0.1:8080`). Remote operations read `FORGE_TOKEN` from the environment; supply it securely, outside the workspace and shell history. No CLI login/logout or global credential store exists. Use a scoped PAT for routine CLI operations; `repo-create` exists but requires a session, so normal PAT-based onboarding creates the repo in the web UI first.
@@ -75,7 +99,7 @@ Workspace: `.forge/state.json`, `.forge/objects/<64-hex-id>` JSON `ObjectRecord`
 - HTTP body cap is 16 MiB, blob cap 10 MiB, preview cap 1 MiB, tree cap 10,000 files. Distinct 1,000-count/graph caps and 12 MiB **base64 string-length** transfer caps are not decoded-byte quotas; push server lacks an aggregate transfer check and checkout lacks an expanded-snapshot bound. A maximum-size blob may not roundtrip through fetch. Capacity is unmeasured.
 - Checkout is atomic per file, not across the workspace; interruption recovery is not implemented. Server canonical validation does not bind requested object row ID to payload ID, so corrupt DB/import/restore payloads are not all proven fail-closed.
 
-This is a source-derived baseline, not runtime/security/production certification. HTTPS/external-origin policy, initial setup protection, sustained rate limits, resource quotas, recovery, operational capacity and RPO/RTO need explicit decisions and verification. PostgreSQL backups must be transaction-consistent with schema/migration history; copying a Go data folder is not a Rust backup. Restore isolated, check schema/app compatibility before auto-migration, and address credentials resurrected by old backups.
+This is a source-derived baseline, not runtime/security/production certification. HTTPS/external-origin policy, independent security acceptance of setup protection, sustained rate limits, resource quotas, recovery, operational capacity and RPO/RTO still need decisions and verification. PostgreSQL backups must be transaction-consistent with schema/migration history; copying a Go data folder is not a Rust backup. Restore isolated, check schema/app compatibility before auto-migration, and address credentials resurrected by old backups.
 
 ## Contributor and local documentation notes
 

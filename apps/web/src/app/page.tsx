@@ -3,23 +3,12 @@
 import { FormEvent, useEffect, useState } from "react";
 import RepoBrowser from "../components/RepoBrowser";
 import Icon from "../components/Icon";
+import { request } from "./request";
+import { submitAccount as submitAccountRequest } from "./account-submission";
 
 type Repository = { owner: string; name: string; default_branch: string };
 type User = { username: string; display_name: string };
 type PersonalToken = { token_id: string; name: string; scopes: string[]; repositories: string[]; created_at: string; expires_at: string };
-type ApiError = { error?: { message?: string } };
-
-async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("content-type", "application/json");
-  if (token) headers.set("authorization", `Bearer ${token}`);
-  const response = await fetch(path, { ...init, headers, cache: "no-store" });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => ({}))) as ApiError;
-    throw new Error(payload.error?.message ?? `Request failed (${response.status})`);
-  }
-  return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
-}
 
 export default function Home() {
   const [token, setToken] = useState("");
@@ -30,6 +19,7 @@ export default function Home() {
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [bootstrapSecret, setBootstrapSecret] = useState("");
   const [repoName, setRepoName] = useState("");
   const [patName, setPatName] = useState("");
   const [patRepository, setPatRepository] = useState("");
@@ -69,32 +59,12 @@ export default function Home() {
 
   async function submitAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      if (setupRequired) {
-        await request("/api/v1/setup", undefined, {
-          method: "POST",
-          body: JSON.stringify({ username, password }),
-        });
-        setSetupRequired(false);
-        setPassword("");
-        setNotice("Akun pemilik FlowState dibuat. Masuk untuk melanjutkan.");
-      } else {
-        const session = await request<{ token: string; user: User }>("/api/v1/session", undefined, {
-          method: "POST",
-          body: JSON.stringify({ username, password }),
-        });
-        setUser(session.user);
-        setToken(session.token);
-        setPassword("");
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Permintaan gagal. Coba lagi.");
-    } finally {
-      setBusy(false);
-    }
+    if (busy) return;
+    if (setupRequired === null) return;
+    await submitAccountRequest(
+      { setupRequired, username, password, bootstrapSecret }, request,
+      { setBusy, setError, setNotice, setSetupRequired, setPassword, setBootstrapSecret, setUser, setToken },
+    );
   }
 
   async function createRepository(event: FormEvent<HTMLFormElement>) {
@@ -212,6 +182,11 @@ export default function Home() {
               <input id="username" value={username} onChange={event => setUsername(event.target.value.toLowerCase())} autoComplete="username" minLength={1} maxLength={63} pattern="[a-z0-9][a-z0-9_-]*" required placeholder="nama-kamu" />
               <label htmlFor="password">Kata sandi</label>
               <input id="password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete={setupRequired ? "new-password" : "current-password"} minLength={setupRequired ? 12 : 1} maxLength={256} required placeholder={setupRequired ? "Minimal 12 karakter" : "Kata sandi akun"} />
+              {setupRequired && <>
+                <label htmlFor="bootstrap-secret">Secret bootstrap operator</label>
+                <input id="bootstrap-secret" type="password" value={bootstrapSecret} onChange={event => setBootstrapSecret(event.target.value)} autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={64} maxLength={64} pattern="[0-9a-f]{64}" required aria-describedby="bootstrap-help" />
+                <p id="bootstrap-help" className="fine-print">Gunakan secret dari operator server, bukan kata sandi akun. Secret hanya dikirim saat setup.</p>
+              </>}
               {error && <p className="message error" role="alert">{error}</p>}
               {notice && <p className="message success" role="status">{notice}</p>}
               <button className="primary-button" type="submit" disabled={busy}>{busy ? "Tunggu sebentar…" : setupRequired ? "Buat akun pemilik" : "Masuk ke FlowState"}<Icon name="arrowUpRight" /></button>
