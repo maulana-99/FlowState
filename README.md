@@ -1,18 +1,86 @@
 # FlowState
 
-FlowState is a self-hosted code forge with a Rust CLI and custom version-control engine, an Axum API, and a PostgreSQL database.
+Self-hosted code forge: Rust/Axum API, SQLx/PostgreSQL, Next.js 15/React 19 web UI, and the `flow` CLI. Its custom `forge-v1` VCS is **not Git-compatible**; Git clone/push, hooks and server-side execution of repository code are not supported.
 
-## Workspace
+## Active workspace
 
-- `crates/core` contains the version-control object model and merge logic.
-- `crates/cli` contains the `flow` command-line client.
-- `crates/server` contains the Axum API and PostgreSQL migrations.
-- `apps/web` will contain the Next.js account and CLI-connection interface.
+| Path | Responsibility |
+|---|---|
+| `crates/core/src/lib.rs` | Canonical objects, hashes, path validation, snapshot merge (`forge-core`) |
+| `crates/cli/src/main.rs` | `flow` binary (`flowstate-cli`), local workspace and sync |
+| `crates/server/src/main.rs` | `forge-server`, Axum routes/auth/transactions |
+| `crates/server/migrations/` | PostgreSQL migrations, applied at server startup |
+| `apps/web/src/app/page.tsx` | Setup/login, private repositories and CLI PAT management |
+| `apps/web/src/components/RepoBrowser.tsx` | Branch/folder browser and text preview |
+| `apps/web/next.config.ts` | `/api/*` rewrite to API origin |
+| `scripts/Invoke-TeamAgent.ps1` | Optional local agent dispatcher; requirements below |
 
-## Build
+`cmd/`, `internal/`, `web/` and `go.mod` retain the historical Go/static-UI implementation. They are not the active deployment or backup model. Current Rust source files are monoliths: coordinate one writer per file.
 
-Open a Visual Studio Developer PowerShell with the C++ Build Tools and Windows SDK installed, then run `cargo build --workspace`.
+## Development commands (not run by this document)
 
-The API requires `DATABASE_URL`. Database migrations run when the server starts. Review `docs/` before configuring a deployment.
+Provision Rust (CLI minimum 1.89), PostgreSQL, Node.js/npm and project dependencies separately. On Windows use Developer PowerShell with MSVC C++ Build Tools and Windows SDK. From the root:
 
+```powershell
+cargo build --workspace
+# Only after selecting an isolated development DB and securely supplying DATABASE_URL:
+$env:FORGE_BIND = '127.0.0.1:8080'
+cargo run -p forge-server
+```
 
+From `apps/web/`, with dependencies already provisioned:
+
+```powershell
+$env:FLOWSTATE_API_URL = 'http://127.0.0.1:8080'
+npm run build
+# For authorized local development instead:
+npm run dev -- -p 3100
+```
+
+`DATABASE_URL` is required; do not paste its value into docs/logs. Server rejects non-loopback binds. **Startup runs SQLx migrations before listening; migration 0002 deletes existing sessions on first application.** Review schema/backup/recovery before using valuable data. `FLOWSTATE_API_URL` defaults to loopback; treat the Next rewrite as build configuration until verified otherwise. CSS fetches Google Fonts, so the UI is not fully offline. No explicit health/readiness or graceful-shutdown handler is present.
+
+## CLI and current scope
+
+After build use `target/debug/flow` (`target\debug\flow.exe` on Windows), or an independently installed `flow`. `--server`/`FORGE_SERVER` selects an origin (default `http://127.0.0.1:8080`). Remote operations read `FORGE_TOKEN` from the environment; supply it securely, outside the workspace and shell history. No CLI login/logout or global credential store exists. Use a scoped PAT for routine CLI operations; `repo-create` exists but requires a session, so normal PAT-based onboarding creates the repo in the web UI first.
+
+Command grammar (examples, not executed):
+
+```text
+flow init
+flow repo-create NAME
+flow clone OWNER/REPO DIRECTORY
+flow status
+flow add PATH [PATH ...]
+flow commit -m "message"
+flow log
+flow branch [NAME]
+flow switch NAME
+flow push
+flow pull
+flow pr create --base main --title "title"
+flow pr list
+flow pr show NUMBER
+flow pr merge NUMBER
+```
+
+Create a branch with `branch NAME`, then `switch NAME`; there is no `switch -c`. `add` accumulates per-path staging (including tracked-file deletions). Remote-linked commit calls `/me` and is not offline. Log follows first parents. Pull fetches and checks ancestry before checkout; only push uses server ref compare-and-swap.
+
+Workspace: `.forge/state.json`, `.forge/objects/<64-hex-id>` JSON `ObjectRecord`s, `.forge/workspace.lock`. Do not change these or canonical bytes/hash domain silently. Current commits support 0/1/2 parents in `forge-v1`; 2-parent commits need supporting readers. 0/1 bytes stay unchanged, but older binaries are untested; there is no negotiation endpoint or general compatibility guarantee.
+
+## Authentication, limits and readiness
+
+- Browser session and PAT both use Bearer. Session: `flowstate_session_v1_` + 64 lowercase hex, SHA-256 stored, 12-hour expiry. Browser keeps it in React memory, not cookies/localStorage. Cookie/CSRF/Origin enforcement is not implemented; session redesign remains OPEN.
+- PAT: `flowstate_pat_v1_` + 64 lowercase hex, separate public metadata `token_id` of 32 hex, SHA-256 stored, expiry 1–90 days, exact `owner/name` allowlist, `repo:read` / `repo:write` (write implies read). Only sessions manage PATs or create repos. All repo resources are owner-only; denied/missing resources share 404. No membership/RBAC exists.
+- Registered API covers setup/status, setup, session, me, tokens, repo list/create, refs, browse/blob, PR list/create/show/merge, sync fetch/push. Browser uses query **`ref`**, not `branch`, and returns text preview or metadata with `binary`/`too_large` reason. There are no HTTP history/archive/sync-info or repo detail/update/delete routes. PR/merge code is present, **not an approved complete workflow**.
+- HTTP body cap is 16 MiB, blob cap 10 MiB, preview cap 1 MiB, tree cap 10,000 files. Distinct 1,000-count/graph caps and 12 MiB **base64 string-length** transfer caps are not decoded-byte quotas; push server lacks an aggregate transfer check and checkout lacks an expanded-snapshot bound. A maximum-size blob may not roundtrip through fetch. Capacity is unmeasured.
+- Checkout is atomic per file, not across the workspace; interruption recovery is not implemented. Server canonical validation does not bind requested object row ID to payload ID, so corrupt DB/import/restore payloads are not all proven fail-closed.
+
+This is a source-derived baseline, not runtime/security/production certification. HTTPS/external-origin policy, initial setup protection, sustained rate limits, resource quotas, recovery, operational capacity and RPO/RTO need explicit decisions and verification. PostgreSQL backups must be transaction-consistent with schema/migration history; copying a Go data folder is not a Rust backup. Restore isolated, check schema/app compatibility before auto-migration, and address credentials resurrected by old backups.
+
+## Contributor and local documentation notes
+
+Read [AGENTS.md](AGENTS.md) for safety, no-tests-without-user-ask, Git authorization, branch retention and no-attribution policy. Do not install, start services, add tests or perform Git writes unless authorized for the task. Builds historically passed during bootstrap; no fresh build, test or runtime claim is made by PREP-06 documentation work.
+
+`docs/` is intentionally ignored/local-only and may be absent on clone; do not force-add. When available: `docs/plan.md` (scope), `docs/api.md` (wire/format/workspace), `docs/db.md` (schema/recovery), `docs/prep06/BASELINE.md` (findings/open decisions/proposed QA/packages), `docs/AGENT_HANDOFF.md` (continuity), and `docs/legacy/` (pre-integration originals). These are supplemental, not prerequisites to understand this README.
+
+The optional dispatcher requires local `docs/team-models.json`, its configured worker instructions, mapped installed skills, Pi CLI and verified provider/model access. Even dry-run needs the local mapping; it will not work on an unprovisioned clone. `-Run` triggers inference, GPT requires `-AllowGpt`, and no automatic fallback exists. Check provider access and usage limits when dispatching. Do not modify model configuration without authorization or treat helper flags as a security sandbox.
