@@ -12,11 +12,11 @@ use std::{
 };
 use tower::ServiceExt;
 
-struct Cluster {
+pub(super) struct Cluster {
     root: PathBuf,
 }
 impl Cluster {
-    async fn new() -> (Self, PgPool) {
+    pub(super) async fn new() -> (Self, PgPool) {
         let root = std::env::temp_dir().join(format!("flowstate-setup-test-{}", secret()));
         std::fs::create_dir(&root).expect("create disposable cluster directory");
         let cluster = Self { root };
