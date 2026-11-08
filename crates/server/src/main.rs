@@ -19,6 +19,8 @@ use subtle::ConstantTimeEq;
 
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod object_tests;
 
 #[derive(Clone)]
 struct App {
@@ -459,7 +461,11 @@ const TOO_LARGE: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE,"transfer_too
 async fn read_object(tx:&mut Transaction<'_,Postgres>,owner:&str,name:&str,id:&str) -> Result<Option<ObjectRecord>> {
     let value: Option<Value> = sqlx::query_scalar("SELECT payload FROM objects WHERE owner=$1 AND name=$2 AND id=$3")
         .bind(owner).bind(name).bind(id).fetch_optional(&mut **tx).await?;
-    value.map(|v| serde_json::from_value(v).map_err(|_| INTERNAL)).transpose()
+    value.map(|v| {
+        let record: ObjectRecord = serde_json::from_value(v).map_err(|_| INTERNAL)?;
+        if record.id != id { return Err(INTERNAL); }
+        Ok(record)
+    }).transpose()
 }
 async fn save_object(tx:&mut Transaction<'_,Postgres>,owner:&str,name:&str,record:&ObjectRecord) -> Result<()> {
     sqlx::query("INSERT INTO objects(owner,name,id,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
