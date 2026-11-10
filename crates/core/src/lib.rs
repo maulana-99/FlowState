@@ -4,9 +4,24 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
+#[cfg(test)]
+mod resource_tests;
+
 pub type Id = String;
 pub type Tree = BTreeMap<String, Id>;
 pub const MAX_BLOB: usize = 10 * 1024 * 1024;
+// Operational policy only: never part of canonical encoding or object identity.
+pub const MAX_TRANSFER: usize = 15 * 1024 * 1024;
+pub const MAX_SNAPSHOT: usize = 100 * 1024 * 1024;
+pub const MAX_SYNC_OBJECTS: usize = 1000;
+
+/// Inclusive byte budget; overflow and rejection leave the running total unchanged.
+pub fn charge_bytes(total: &mut usize, amount: usize, limit: usize) -> Result<()> {
+    let next = total.checked_add(amount).context("resource byte budget overflow")?;
+    ensure!(next <= limit, "resource byte limit exceeded");
+    *total = next;
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {

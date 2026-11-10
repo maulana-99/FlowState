@@ -3,7 +3,7 @@
 use super::setup_tests::Cluster;
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::Request,
 };
 use tower::ServiceExt;
@@ -113,31 +113,23 @@ async fn lookup_preserves_valid_records_missing_rows_scope_and_decode_validation
         put(&db, owner, name, &isolated.id, json!(isolated)).await;
     }
     let mut tx = db.begin().await.unwrap();
-    assert!(
-        read_object(&mut tx, "owner", "repo", &isolated.id)
-            .await
-            .ok()
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        read_object(&mut tx, "owner", "repo", &"0".repeat(64))
-            .await
-            .ok()
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        read_commit(&mut tx, "owner", "repo", &"0".repeat(64))
-            .await
-            .is_err()
-    );
+    assert!(read_object(&mut tx, "owner", "repo", &isolated.id)
+        .await
+        .ok()
+        .unwrap()
+        .is_none());
+    assert!(read_object(&mut tx, "owner", "repo", &"0".repeat(64))
+        .await
+        .ok()
+        .unwrap()
+        .is_none());
+    assert!(read_commit(&mut tx, "owner", "repo", &"0".repeat(64))
+        .await
+        .is_err());
     assert!(read_tree(&mut tx, "owner", "repo", &tree.id).await.is_ok());
-    assert!(
-        read_commit(&mut tx, "owner", "repo", &head.id)
-            .await
-            .is_ok()
-    );
+    assert!(read_commit(&mut tx, "owner", "repo", &head.id)
+        .await
+        .is_ok());
     tx.rollback().await.unwrap();
 
     let mut embedded_only = json!(blob);
@@ -187,8 +179,12 @@ async fn request(
         .await
         .unwrap();
     let status = response.status();
-    let value = serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
-        .unwrap();
+    let value = serde_json::from_slice(
+        &to_bytes(response.into_body(), 17 * 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     (status, value)
 }
 
@@ -402,5 +398,398 @@ async fn consumers_reject_substituted_graph_objects_without_leak_or_mutation() {
         .unwrap();
     assert_eq!(merged_tree.len(), 2);
     tx.rollback().await.unwrap();
+    db.close().await;
+}
+
+async fn resource_app(db: &PgPool) -> (Router, String) {
+    seed(db).await;
+    let token = format!("{SESSION_PREFIX}{}", secret());
+    sqlx::query("INSERT INTO credentials(hash,username,expires_at) VALUES($1,'owner',now()+interval '1 hour')")
+        .bind(Sha256::digest(token.as_bytes()).to_vec()).execute(db).await.unwrap();
+    (
+        app_router(App {
+            db: db.clone(),
+            password_jobs: Arc::new(Semaphore::new(4)),
+            bootstrap_hash: None,
+        }),
+        token,
+    )
+}
+
+#[tokio::test]
+async fn resource_repeated_blob_push_and_have_fetch_reject_without_mutation() {
+    let (_cluster, db) = Cluster::new().await;
+    let (app, token) = resource_app(&db).await;
+    let blob = Object::Blob(vec![7; 10 * 1024 * 1024]).record().unwrap();
+    let tree = Object::Tree(
+        (0..11)
+            .map(|i| (format!("file{i:02}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let head = commit(&tree, vec![], "over expanded limit");
+    store(&db, &blob).await;
+    let before = manifest(&db).await;
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/push",
+        json!({"ref":"main","expected_head":null,"new_head":head.id,"objects":[tree,head]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    for record in [&tree, &head] {
+        store(&db, record).await;
+    }
+    sqlx::query("INSERT INTO refs(owner,name,branch,head) VALUES('owner','repo','main',$1)")
+        .bind(&head.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = manifest(&db).await;
+    for (path, body) in [
+        (
+            "owner/repo/sync/push",
+            json!({"ref":"main","expected_head":head.id,"new_head":head.id,"objects":[]}),
+        ),
+        (
+            "owner/repo/sync/fetch",
+            json!({"wants":["main"],"have":[blob.id]}),
+        ),
+    ] {
+        let (status, _) = request(&app, Some(&token), "POST", path, body).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        assert_eq!(manifest(&db).await, before);
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn resource_push_charges_all_supplied_base64_before_persistence() {
+    let (_cluster, db) = Cluster::new().await;
+    let (app, token) = resource_app(&db).await;
+    let mut records = Vec::new();
+    let mut paths = BTreeMap::new();
+    for i in 0..12u8 {
+        let blob = Object::Blob(vec![i; 990_000]).record().unwrap();
+        paths.insert(format!("file{i}"), blob.id.clone());
+        store(&db, &blob).await; // Already present records still count in transfer.
+        records.push(blob);
+    }
+    let tree = Object::Tree(paths).record().unwrap();
+    let head = commit(&tree, vec![], "aggregate");
+    records.extend([tree, head.clone()]);
+    let before = manifest(&db).await;
+    let body = json!({"ref":"main","expected_head":null,"new_head":head.id,"objects":records});
+    assert!(body.to_string().len() < 16 * 1024 * 1024);
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/push",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    // Legacy stored graph: fetch charges only the records it emits, with the same cap.
+    for value in body["objects"].as_array().unwrap() {
+        let record: ObjectRecord = serde_json::from_value(value.clone()).unwrap();
+        store(&db, &record).await;
+    }
+    sqlx::query("INSERT INTO refs(owner,name,branch,head) VALUES('owner','repo','main',$1)")
+        .bind(&head.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = manifest(&db).await;
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":[]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn resource_max_blob_roundtrips_and_snapshot_boundary_is_inclusive() {
+    let (_cluster, db) = Cluster::new().await;
+    let (app, token) = resource_app(&db).await;
+    let blob = Object::Blob(vec![9; 10 * 1024 * 1024]).record().unwrap();
+    let tree = Object::Tree(
+        (0..10)
+            .map(|i| (format!("file{i:02}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let head = commit(&tree, vec![], "100 MiB inclusive, small metadata");
+    let records = json!([blob, tree, head]);
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/push",
+        json!({"ref":"main","expected_head":null,"new_head":head.id,"objects":records}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, fetched) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":[]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fetched: Vec<ObjectRecord> = serde_json::from_value(fetched["objects"].clone()).unwrap();
+    assert_eq!(fetched.len(), 3);
+    for record in &fetched {
+        assert!(records.as_array().unwrap().contains(&json!(record)));
+        assert!(record.decode().is_ok());
+    }
+    let (status, fetched_have) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":[blob.id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched_have["objects"].as_array().unwrap().len(), 2);
+    // History totals are not snapshot totals: a second distinct 100 MiB tree is legal.
+    let history_tree = Object::Tree(
+        (0..10)
+            .map(|i| (format!("history{i:02}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let history = commit(
+        &history_tree,
+        vec![head.id.clone()],
+        "another independent snapshot",
+    );
+    let (status, _) = request(&app, Some(&token), "POST", "owner/repo/sync/push",
+        json!({"ref":"history","expected_head":null,"new_head":history.id,"objects":[history_tree,history]})).await;
+    assert_eq!(status, StatusCode::OK);
+    let one = Object::Blob(vec![1]).record().unwrap();
+    let Object::Tree(mut paths) = tree.decode().unwrap() else {
+        panic!("tree")
+    };
+    paths.insert("one-more-byte".into(), one.id.clone());
+    let over_tree = Object::Tree(paths).record().unwrap();
+    let over = commit(&over_tree, vec![head.id.clone()], "100 MiB + 1");
+    let before = manifest(&db).await;
+    let (status, _) = request(&app, Some(&token), "POST", "owner/repo/sync/push",
+        json!({"ref":"main","expected_head":head.id,"new_head":over.id,"objects":[one,over_tree,over]})).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    // A pruned commit is not an invitation to audit all of its historical trees.
+    let (status, fetched) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":[head.id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["objects"], json!([]));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn resource_merge_preflight_rejects_expanded_result_and_legacy_fast_forward() {
+    let (_cluster, db) = Cluster::new().await;
+    let (app, token) = resource_app(&db).await;
+    let blob = Object::Blob(vec![3; 10 * 1024 * 1024]).record().unwrap();
+    let empty = Object::Tree(BTreeMap::new()).record().unwrap();
+    let base = commit(&empty, vec![], "base");
+    let source_tree = Object::Tree(
+        (0..6)
+            .map(|i| (format!("source{i}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let target_tree = Object::Tree(
+        (0..6)
+            .map(|i| (format!("target{i}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let source = commit(&source_tree, vec![base.id.clone()], "source");
+    let target = commit(&target_tree, vec![base.id.clone()], "target");
+    for record in [
+        &blob,
+        &empty,
+        &base,
+        &source_tree,
+        &target_tree,
+        &source,
+        &target,
+    ] {
+        store(&db, record).await;
+    }
+    for (branch, head) in [("main", &target.id), ("feature", &source.id)] {
+        sqlx::query("INSERT INTO refs(owner,name,branch,head) VALUES('owner','repo',$1,$2)")
+            .bind(branch)
+            .bind(head)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO pull_requests(owner,name,number,source,target,title) VALUES('owner','repo',1,'feature','main','resource fixture')").execute(&db).await.unwrap();
+    let before = manifest(&db).await;
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/prs/1/merge",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    // Authorized disposable legacy injection: result is overlimit even on fast-forward/unborn/no-op.
+    let over_tree = Object::Tree(
+        (0..11)
+            .map(|i| (format!("file{i}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let over = commit(&over_tree, vec![target.id.clone()], "legacy");
+    store(&db, &over_tree).await;
+    store(&db, &over).await;
+    sqlx::query("UPDATE refs SET head=$1 WHERE branch='feature'")
+        .bind(&over.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    for target_head in [Some(&target.id), None, Some(&over.id)] {
+        sqlx::query("UPDATE refs SET head=$1 WHERE branch='main'")
+            .bind(target_head)
+            .execute(&db)
+            .await
+            .unwrap();
+        let before = manifest(&db).await;
+        let (status, _) = request(
+            &app,
+            Some(&token),
+            "POST",
+            "owner/repo/prs/1/merge",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(manifest(&db).await, before);
+    }
+    // Positive production wiring: six + four occurrences merges at exactly 100 MiB.
+    let smaller_tree = Object::Tree(
+        (0..4)
+            .map(|i| (format!("target{i}"), blob.id.clone()))
+            .collect(),
+    )
+    .record()
+    .unwrap();
+    let smaller = commit(&smaller_tree, vec![base.id.clone()], "smaller target");
+    store(&db, &smaller_tree).await;
+    store(&db, &smaller).await;
+    for (branch, head) in [("main", &smaller.id), ("feature", &source.id)] {
+        sqlx::query("UPDATE refs SET head=$1 WHERE branch=$2")
+            .bind(head)
+            .bind(branch)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let (status, value) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/prs/1/merge",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let merged = value["merged_head"].as_str().unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let commit = read_commit(&mut tx, "owner", "repo", merged)
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(commit.parents, vec![smaller.id, source.id]);
+    assert_eq!(
+        read_tree(&mut tx, "owner", "repo", &commit.tree)
+            .await
+            .ok()
+            .unwrap()
+            .len(),
+        10
+    );
+    tx.rollback().await.unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
+async fn resource_fetch_validation_cannot_bypass_graph_count_via_have() {
+    let (_cluster, db) = Cluster::new().await;
+    let (app, token) = resource_app(&db).await;
+    let mut paths = BTreeMap::new();
+    let mut have = Vec::new();
+    let mut tx = db.begin().await.unwrap();
+    for i in 0..1000u32 {
+        let blob = Object::Blob(i.to_be_bytes().to_vec()).record().unwrap();
+        paths.insert(format!("file{i:04}"), blob.id.clone());
+        have.push(blob.id.clone());
+        save_object(&mut tx, "owner", "repo", &blob)
+            .await
+            .ok()
+            .unwrap();
+    }
+    let tree = Object::Tree(paths).record().unwrap();
+    let head = commit(&tree, vec![], "count");
+    for r in [&tree, &head] {
+        save_object(&mut tx, "owner", "repo", r).await.ok().unwrap();
+    }
+    tx.commit().await.unwrap();
+    sqlx::query("INSERT INTO refs(owner,name,branch,head) VALUES('owner','repo','main',$1)")
+        .bind(&head.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = manifest(&db).await;
+    let (status, _) = request(
+        &app,
+        Some(&token),
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":have}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(manifest(&db).await, before);
+    let (status, _) = request(
+        &app,
+        None,
+        "POST",
+        "owner/repo/sync/fetch",
+        json!({"wants":["main"],"have":[]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     db.close().await;
 }

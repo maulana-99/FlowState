@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
-use forge_core::{validate_branch, validate_path, valid_id, Commit, Object, ObjectRecord, Tree, MAX_BLOB};
+use forge_core::{validate_branch, validate_path, valid_id, Commit, Object, ObjectRecord, Tree, MAX_BLOB,
+    charge_bytes, MAX_TRANSFER, MAX_SNAPSHOT, MAX_SYNC_OBJECTS};
 use reqwest::{blocking::Client, Method, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,6 +9,9 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(test)]
+mod resource_tests;
 
 #[derive(Parser)]
 #[command(about = "FlowState version control")]
@@ -158,10 +162,77 @@ impl Workspace {
         Ok(result)
     }
 
+    fn overlay_object(&self, id: &str, incoming: &BTreeMap<String, &ObjectRecord>, looked_up: &mut HashSet<String>) -> Result<Object> {
+        ensure!(valid_id(id), "invalid object ID");
+        looked_up.insert(id.to_owned());
+        ensure!(looked_up.len() <= MAX_SYNC_OBJECTS, "snapshot lookup limit exceeded");
+        if let Some(record) = incoming.get(id) {
+            ensure!(record.id == id, "object ID mismatch");
+            // Existing immutable cache wins, just as it does in write_record.
+            let path = self.meta.join("objects").join(id);
+            match fs::symlink_metadata(path) {
+                Ok(_) => return self.record(id)?.decode(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return record.decode(),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.record(id)?.decode()
+    }
+
+    fn snapshot_budget(&self, tree: &Tree, incoming: &BTreeMap<String, &ObjectRecord>,
+        looked_up: &mut HashSet<String>, sizes: &mut BTreeMap<String, usize>) -> Result<()> {
+        let mut bytes = 0;
+        for id in tree.values() {
+            let size = if let Some(size) = sizes.get(id) { *size } else {
+                let Object::Blob(data) = self.overlay_object(id, incoming, looked_up)? else { bail!("invalid tree blob"); };
+                let size = data.len();
+                sizes.insert(id.clone(), size);
+                size
+            };
+            charge_bytes(&mut bytes, size, MAX_SNAPSHOT)?;
+        }
+        Ok(())
+    }
+
+    fn preflight_fetch(&self, response: &Fetch, head: Option<&str>) -> Result<()> {
+        ensure!(response.objects.len() <= MAX_SYNC_OBJECTS && response.refs.len() <= MAX_SYNC_OBJECTS, "fetch count limit exceeded");
+        let mut bytes = 0;
+        let mut incoming = BTreeMap::new();
+        for record in &response.objects {
+            charge_bytes(&mut bytes, record.data.len(), MAX_TRANSFER)?;
+            ensure!(incoming.insert(record.id.clone(), record).is_none(), "duplicate fetch object");
+        }
+        // Validate the whole batch before the first object-cache write, not one record at a time.
+        for record in &response.objects { record.decode()?; }
+        let mut pending: Vec<_> = head.into_iter().map(|id| (id.to_owned(), "commit")).collect();
+        let mut seen = HashSet::new();
+        let mut looked_up = HashSet::new();
+        let mut sizes = BTreeMap::new();
+        while let Some((id, kind)) = pending.pop() {
+            if !seen.insert((id.clone(), kind)) { continue; }
+            ensure!(seen.len() <= MAX_SYNC_OBJECTS, "fetch graph limit exceeded");
+            match (self.overlay_object(&id, &incoming, &mut looked_up)?, kind) {
+                (Object::Commit(c), "commit") => {
+                    pending.extend(c.parents.into_iter().map(|id| (id, "commit")));
+                    pending.push((c.tree, "tree"));
+                }
+                (Object::Tree(tree), "tree") => {
+                    self.snapshot_budget(&tree, &incoming, &mut looked_up, &mut sizes)?;
+                    pending.extend(tree.into_values().map(|id| (id, "blob")));
+                }
+                (Object::Blob(_), "blob") => (),
+                _ => bail!("invalid fetch object type"),
+            }
+        }
+        ensure!(incoming.keys().all(|id| looked_up.contains(id)), "unreachable fetch object");
+        Ok(())
+    }
+
     fn checkout(&self, new_head: Option<&str>) -> Result<()> {
         ensure!(self.state.staged.is_empty(), "commit staged changes first");
         let old_tree = self.tree(self.head())?;
         let new_tree = self.tree(new_head)?;
+        self.snapshot_budget(&new_tree, &BTreeMap::new(), &mut HashSet::new(), &mut BTreeMap::new())?;
         for (path, id) in &old_tree {
             ensure!(Object::Blob(read_bounded(&self.file(path)?, MAX_BLOB)?).record()?.id == *id,
                 "uncommitted change in {path}");
@@ -177,10 +248,11 @@ impl Workspace {
                     Ok(_) => bail!("checkout would overwrite {path}"),
                 }
             }
-            let Object::Blob(data) = self.record(id)?.decode()? else { bail!("invalid tree blob"); };
-            writes.push((dest, data));
+            writes.push((dest, id));
         }
-        for (dest, data) in writes {
+        // All resource/path/dirty checks precede writes. Retain IDs, not expanded file data.
+        for (dest, id) in writes {
+            let Object::Blob(data) = self.record(id)?.decode()? else { bail!("invalid tree blob"); };
             fs::create_dir_all(dest.parent().context("missing parent")?)?;
             atomic_write(&dest, &data)?;
         }
@@ -195,14 +267,21 @@ impl Workspace {
         let mut seen = HashSet::new();
         let mut records = Vec::new();
         let mut bytes = 0usize;
+        let mut looked_up = HashSet::new();
+        let mut sizes = BTreeMap::new();
         while let Some(id) = stack.pop() {
             if Some(id.as_str()) == expected || !seen.insert(id.clone()) { continue; }
             let record = self.record(&id)?;
-            bytes += record.data.len();
-            ensure!(records.len() < 1000 && bytes <= 12 * 1024 * 1024, "push exceeds transfer limit");
+            charge_bytes(&mut bytes, record.data.len(), MAX_TRANSFER)?;
+            ensure!(records.len() < MAX_SYNC_OBJECTS, "push exceeds transfer limit");
+            looked_up.insert(id.clone());
+            ensure!(looked_up.len() <= MAX_SYNC_OBJECTS, "push lookup limit exceeded");
             match record.decode()? {
                 Object::Commit(commit) => { stack.extend(commit.parents); stack.push(commit.tree); }
-                Object::Tree(tree) => stack.extend(tree.into_values()),
+                Object::Tree(tree) => {
+                    self.snapshot_budget(&tree, &BTreeMap::new(), &mut looked_up, &mut sizes)?;
+                    stack.extend(tree.into_values());
+                },
                 Object::Blob(_) => (),
             }
             records.push(record);
@@ -305,8 +384,9 @@ fn download(w: &mut Workspace, api: &Api, want: &str) -> Result<Option<String>> 
     let remote = w.remote()?;
     let have: Vec<&str> = w.state.remote_heads.get(want).and_then(|head| head.as_deref()).into_iter().collect();
     let response: Fetch = api.send(Method::POST, &format!("{remote}/sync/fetch"), Some(json!({"wants":[want],"have":have})))?;
+    let head = response.refs.iter().find(|b| b.name == want).context("missing requested ref")?.head.clone();
+    w.preflight_fetch(&response, head.as_deref())?;
     for object in response.objects { w.write_record(&object)?; }
-    let head = response.refs.into_iter().find(|b| b.name == want).and_then(|b| b.head);
     w.state.remote_heads.insert(want.into(), head.clone());
     Ok(head)
 }
@@ -380,6 +460,7 @@ fn run(args: Args) -> Result<()> {
                     for (path, id) in &w.state.staged {
                         if let Some(id) = id { tree.insert(path.clone(), id.clone()); } else { tree.remove(path); }
                     }
+                    w.snapshot_budget(&tree, &BTreeMap::new(), &mut HashSet::new(), &mut BTreeMap::new())?;
                     let user = if w.state.remote.is_some() {
                         let api = w.api(args.server)?;
                         api.send::<Identity>(Method::GET, "/api/v1/me", None)?.user

@@ -7,7 +7,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use forge_core::{Object, ObjectRecord, Commit, validate_branch, validate_path, valid_id, merge_trees};
+use forge_core::{Object, ObjectRecord, Commit, validate_branch, validate_path, valid_id, merge_trees,
+    charge_bytes, MAX_TRANSFER, MAX_SNAPSHOT, MAX_SYNC_OBJECTS};
 use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -454,8 +455,7 @@ struct Push {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fetch { wants: Vec<String>, have: Vec<String> }
-const MAX_OBJECTS: usize = 1000;
-const MAX_TRANSFER: usize = 12 * 1024 * 1024;
+const MAX_OBJECTS: usize = MAX_SYNC_OBJECTS;
 const TOO_LARGE: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE,"transfer_too_large","transfer exceeds the server limit");
 
 async fn read_object(tx:&mut Transaction<'_,Postgres>,owner:&str,name:&str,id:&str) -> Result<Option<ObjectRecord>> {
@@ -484,11 +484,40 @@ fn outgoing(obj: Object, expected: Kind) -> Result<Vec<(String,Kind)>> {
         _ => Err(BAD),
     }
 }
+// Blob-length cache retains metadata only. Additional snapshot lookups share a bounded
+// unique-ID budget with normal sync reads, including references pruned by fetch `have`.
+async fn snapshot_budget(
+    tx: &mut Transaction<'_, Postgres>, owner: &str, name: &str,
+    tree: &forge_core::Tree, incoming: &BTreeMap<String, &ObjectRecord>,
+    looked_up: &mut BTreeSet<String>, sizes: &mut BTreeMap<String, usize>, invalid: ApiError,
+) -> Result<()> {
+    let mut bytes = 0;
+    for id in tree.values() {
+        let size = if let Some(size) = sizes.get(id) { *size } else {
+            looked_up.insert(id.clone());
+            if looked_up.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
+            let stored = read_object(tx, owner, name, id).await?;
+            let record = stored.as_ref().or_else(|| incoming.get(id).copied()).ok_or(invalid)?;
+            let Object::Blob(data) = record.decode().map_err(|_| invalid)? else { return Err(invalid); };
+            let size = data.len();
+            sizes.insert(id.clone(), size);
+            size
+        };
+        // Charge every path, even when the decoded length came from the cache.
+        charge_bytes(&mut bytes, size, MAX_SNAPSHOT).map_err(|_| TOO_LARGE)?;
+    }
+    Ok(())
+}
+
 async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(String,String)>,Json(body):Json<Push>)->Result<Response> {
     owns(&app,&headers,&owner,&name,true).await?;
     if validate_branch(&body.r#ref).is_err() || !valid_id(&body.new_head) ||
         body.expected_head.as_deref().is_some_and(|h|!valid_id(h)) { return Err(BAD); }
     if body.objects.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
+    let mut bytes = 0;
+    for record in &body.objects {
+        charge_bytes(&mut bytes, record.data.len(), MAX_TRANSFER).map_err(|_| TOO_LARGE)?;
+    }
     let user_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
         .bind(&owner).fetch_one(&app.db).await?;
     let mut tx = lock_repo(&app,&owner,&name).await?;
@@ -504,10 +533,14 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
     let mut seen = BTreeSet::new();
     let mut accepted = BTreeSet::new();
     let mut descends = old.is_none();
+    let mut looked_up = BTreeSet::new();
+    let mut sizes = BTreeMap::new();
     while let Some((id,kind)) = pending.pop() {
         if !seen.insert((id.clone(),kind)) { continue; }
         if seen.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
         if kind == Kind::Commit && old.as_ref() == Some(&id) { descends = true; }
+        looked_up.insert(id.clone());
+        if looked_up.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
         let stored = read_object(&mut tx,&owner,&name,&id).await?;
         let (record,fresh) = match stored.as_ref() {
             Some(record) => (record,false),
@@ -520,6 +553,9 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
         let object = record.decode().map_err(|_| BAD)?;
         if let Object::Commit(c) = &object {
             if fresh && (c.author_id != user_id || c.username != owner || c.display_name != owner) { return Err(BAD); }
+        }
+        if let Object::Tree(tree) = &object {
+            snapshot_budget(&mut tx, &owner, &name, tree, &incoming, &mut looked_up, &mut sizes, BAD).await?;
         }
         pending.extend(outgoing(object,kind)?);
     }
@@ -552,13 +588,21 @@ async fn fetch(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(
     let mut seen = BTreeSet::new();
     let mut objects = Vec::new();
     let mut bytes = 0;
+    let mut looked_up = BTreeSet::new();
+    let mut sizes = BTreeMap::new();
     while let Some((id,kind)) = pending.pop() {
-        if !seen.insert(id.clone()) || have.contains(&id) { continue; }
+        if !seen.insert(id.clone()) { continue; }
         if seen.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
+        looked_up.insert(id.clone());
+        if looked_up.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
+        if have.contains(&id) { continue; }
         let record = read_object(&mut tx,&owner,&name,&id).await?.ok_or(INTERNAL)?;
-        bytes += record.data.len();
-        if bytes > MAX_TRANSFER { return Err(TOO_LARGE); }
-        pending.extend(outgoing(record.decode().map_err(|_|INTERNAL)?,kind)?);
+        charge_bytes(&mut bytes, record.data.len(), MAX_TRANSFER).map_err(|_| TOO_LARGE)?;
+        let object = record.decode().map_err(|_| INTERNAL)?;
+        if let Object::Tree(tree) = &object {
+            snapshot_budget(&mut tx, &owner, &name, tree, &BTreeMap::new(), &mut looked_up, &mut sizes, INTERNAL).await?;
+        }
+        pending.extend(outgoing(object,kind)?);
         objects.push(record);
     }
     tx.commit().await?;
@@ -602,6 +646,7 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
     }
     let source_head = read_ref(&mut tx,&owner,&name,&source).await?.flatten().ok_or(MISSING)?;
     let target_head = read_ref(&mut tx,&owner,&name,&target).await?.ok_or(MISSING)?;
+    let mut snapshot_checked = false;
     let merged = if let Some(target_head) = target_head {
         let source_history = ancestry(&mut tx,&owner,&name,&source_head).await?;
         if source_history.contains_key(&target_head) { source_head }
@@ -623,6 +668,9 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
                     Ok(tree) => tree,
                     Err(paths) => return Ok((StatusCode::CONFLICT,Json(json!({"error":{"code":"merge_conflict","message":"resolve conflicts in the CLI and push the resolution"},"paths":paths}))).into_response()),
                 };
+                snapshot_budget(&mut tx, &owner, &name, &merged_tree, &BTreeMap::new(),
+                    &mut BTreeSet::new(), &mut BTreeMap::new(), INTERNAL).await?;
+                snapshot_checked = true;
                 let tree = Object::Tree(merged_tree).record().map_err(|_|BAD)?;
                 let author_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
                     .bind(&owner).fetch_one(&mut *tx).await?;
@@ -639,6 +687,13 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
             }
         }
     } else { source_head };
+    // Also cover fast-forward, no-op, and unborn-target merges of legacy snapshots.
+    if !snapshot_checked {
+        let result_commit = read_commit(&mut tx, &owner, &name, &merged).await?;
+        let result_tree = read_tree(&mut tx, &owner, &name, &result_commit.tree).await?;
+        snapshot_budget(&mut tx, &owner, &name, &result_tree, &BTreeMap::new(),
+            &mut BTreeSet::new(), &mut BTreeMap::new(), INTERNAL).await?;
+    }
     sqlx::query("UPDATE refs SET head=$4 WHERE owner=$1 AND name=$2 AND branch=$3")
         .bind(&owner).bind(&name).bind(&target).bind(&merged).execute(&mut *tx).await?;
     sqlx::query("UPDATE pull_requests SET merged_head=$4 WHERE owner=$1 AND name=$2 AND number=$3")
