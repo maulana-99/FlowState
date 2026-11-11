@@ -81,6 +81,7 @@ flow branch [NAME]
 flow switch NAME
 flow push
 flow pull
+flow recover
 flow pr create --base main --title "title"
 flow pr list
 flow pr show NUMBER
@@ -89,7 +90,7 @@ flow pr merge NUMBER
 
 Create a branch with `branch NAME`, then `switch NAME`; there is no `switch -c`. `add` accumulates per-path staging (including tracked-file deletions). Remote-linked commit calls `/me` and is not offline. Log follows first parents. Pull fetches and checks ancestry before checkout; only push uses server ref compare-and-swap.
 
-Workspace: `.forge/state.json`, `.forge/objects/<64-hex-id>` JSON `ObjectRecord`s, `.forge/workspace.lock`. Do not change these or canonical bytes/hash domain silently. Current commits support 0/1/2 parents in `forge-v1`; 2-parent commits need supporting readers. 0/1 bytes stay unchanged, but older binaries are untested; there is no negotiation endpoint or general compatibility guarantee.
+Workspace: `.forge/state.json`, `.forge/objects/<64-hex-id>` JSON `ObjectRecord`s, `.forge/workspace.lock`, plus `.forge/checkout.json` **only while checkout is pending** (approved additive `checkout-v1` protocol). The state schema, canonical object bytes and hash domain are unchanged. Do not make unrelated format/layout changes. Current commits support 0/1/2 parents in `forge-v1`; 2-parent commits need supporting readers. 0/1 bytes stay unchanged, but older binaries are untested; there is no negotiation endpoint or general compatibility guarantee.
 
 ## Authentication, limits and readiness
 
@@ -100,9 +101,21 @@ Workspace: `.forge/state.json`, `.forge/objects/<64-hex-id>` JSON `ObjectRecord`
 - Expanded snapshot budget is **100 MiB inclusive, summed decoded blob content lengths for every path occurrence in one tree**, not unique blob bytes or history totals. Arithmetic is checked. Server push checks reachable trees before saving objects/ref; fetch checks emitted trees, including blob references pruned by `have`, without auditing pruned commit history. Additional validation lookups share a 1,000 unique-ID sync budget; original traversal guards remain. Merge validates its result before object/ref/PR writes (including fast-forward/no-op/unborn targets); its snapshot validation separately caps unique blob lookups at 1,000.
 - CLI validates fetched records/graph against incoming + existing cache before any downloaded object or remote-head update, validates commit targets before tree/commit/state writes, and preflights checkout before worktree writes. Download graph validation is bounded at 1,000 visited `(id,kind)` pairs and 1,000 unique lookup IDs, including existing history. Clone may leave initial directory/metadata scaffolding on rejection. Checkout retains path/ID metadata and decodes/writes one changed blob at a time after full resource/path/dirty checks; sync JSON remains buffered, not unbounded streaming. Legacy overlimit snapshots may be refused, never automatically deleted.
 - These are operator safety bounds, **not hard peak-RSS, throughput or production-capacity guarantees**. Storage/retention quotas, graph-growth continuation and measured workload/capacity remain OPEN; scoped B06-D04 numeric policy approval does not close those gates.
-- Checkout is atomic per file, not across the workspace; interruption recovery is not implemented. Server object lookup rejects requested row-ID/payload-ID mismatches with a generic internal error; canonical decode/type checks remain at consumers. This is not a whole-graph corruption audit: paths that do not load an object (including fetch `have` pruning) do not validate it.
+- Checkout is atomic per file, not across the workspace. The recovery candidate below handles process interruption/I/O errors; it is not a power-loss durability guarantee. Server object lookup rejects requested row-ID/payload-ID mismatches with a generic internal error; canonical decode/type checks remain at consumers. This is not a whole-graph corruption audit: paths that do not load an object (including fetch `have` pruning) do not validate it.
 
 This is a source-derived baseline, not runtime/security/production certification. HTTPS/external-origin policy, independent security acceptance of setup protection, sustained rate limits, resource quotas, recovery, operational capacity and RPO/RTO still need decisions and verification. PostgreSQL backups must be transaction-consistent with schema/migration history; copying a Go data folder is not a Rust backup. Restore isolated, check schema/app compatibility before auto-migration, and address credentials resurrected by old backups.
+
+## Interrupted checkout: `flow recover`
+
+Switch, pull and clone preflight both snapshots (100 MiB per-path expansion each, a shared 1,000 unique object lookups), staged/dirty files, paths and conflicts before atomically publishing `.forge/checkout.json`. The immutable journal contains exactly `version: "checkout-v1"`, `operation: "switch"|"pull"|"clone"`, and complete `before`/`after` State metadata: no file bodies, credentials or arbitrary deletion lists. Before-State comes from disk, including before a download's RAM-only remote-head update. Replay derives deterministic writes then deletions from validated canonical objects, writes one blob at a time, verifies the target, publishes after-State, verifies again and removes the journal **last**. Downloaded immutable objects are retained on failure.
+
+While the journal exists, ordinary commands (including status) refuse and direct you to **`flow recover`**, which takes the same OS workspace lock and explicitly rolls forward to the original target; no automatic rollback, force or discard mode exists. A residual `workspace.lock` is normal, not a stale owner: never unlink it or bypass its OS lock. Recovery without a journal is a no-op.
+
+Recovery validates the entire intermediate worktree before changing any file, then rechecks each operation's path/ancestors and expected bytes. Replacements allow only old/new content (not absence), creates allow absence/new content, deletions allow old content/absence, unchanged tracked files must match. If state is already after-State (also before==after/no-op), recovery only verifies the target and finalizes; it never replays old deletions. Old-only paths are then untracked and left untouched. Third-state metadata, unknown bytes, missing/corrupt objects, blockers, symlinks/reparse points or malformed metadata cause refusal, not forced overwrite. Preserve conflicting edits outside the workspace at your chosen safe location, investigate and retry; corrupt metadata requires manual investigation. Do not delete the journal or clone over the workspace as a shortcut.
+
+State JSON reads are capped at 10 MiB; each journal State must serialize to at most 10 MiB; raw journal input is capped at 20 MiB + 4 KiB before JSON parsing. Unknown fields and duplicate fields/map keys are refused (including ordinary State reads), not silently discarded. Branches, IDs, staged paths, repository and credential-free HTTPS/loopback origin metadata are validated. Unsupported legacy metadata is left intact for manual investigation. Case-only/directory-spelling and file↔directory transitions are conservatively rejected **before journal publication**. Empty created directories and orphan temporary files may remain; recovery never recursively removes directories or unrelated files.
+
+**Do not use older binaries while a journal is pending**: they do not understand it and cannot be trusted as writers. No backward-writer compatibility is claimed. Downgrade only after recovery finishes and state/worktree are verified. This is scoped process-interruption/I/O-error recovery, **not** whole-workspace atomic visibility, hard-crash/power-loss durability, or defense against a hostile concurrent same-user writer. Separate security review/acceptance of this candidate remains required; other production gates stay open.
 
 ## Contributor and local documentation notes
 
