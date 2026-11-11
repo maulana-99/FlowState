@@ -10,8 +10,11 @@ use std::{
     env, fs, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod recovery;
 #[cfg(test)]
 mod resource_tests;
+#[cfg(test)]
+mod recovery_tests;
 
 #[derive(Parser)]
 #[command(about = "FlowState version control")]
@@ -28,6 +31,7 @@ enum Command {
     RepoCreate { name: String },
     Clone { repository: String, directory: PathBuf },
     Status,
+    Recover,
     Add { #[arg(required = true)] paths: Vec<String> },
     Commit { #[arg(short, long)] message: String },
     Log,
@@ -49,11 +53,15 @@ enum PrCommand {
     Merge { number: i64 },
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     branch: String,
+    #[serde(deserialize_with = "recovery::unique_map")]
     heads: BTreeMap<String, Option<String>>,
+    #[serde(deserialize_with = "recovery::unique_map")]
     remote_heads: BTreeMap<String, Option<String>>,
+    #[serde(deserialize_with = "recovery::unique_map")]
     staged: BTreeMap<String, Option<String>>,
     remote: Option<String>,
     origin: Option<String>,
@@ -65,6 +73,10 @@ impl Workspace {
     fn init(root: &Path, remote: Option<String>, origin: Option<String>) -> Result<Self> {
         let root = root.canonicalize()?;
         let meta = root.join(".forge");
+        if fs::symlink_metadata(&meta).is_ok() {
+            check_node(&meta, true)?;
+            recovery::refuse_pending(&meta)?;
+        }
         fs::create_dir(&meta).context("cannot initialize .forge")?;
         fs::create_dir(meta.join("objects"))?;
         let state = State { branch: "main".into(), heads: BTreeMap::from([("main".into(), None)]), remote, origin, ..State::default() };
@@ -74,16 +86,20 @@ impl Workspace {
         Ok(w)
     }
 
-    fn open() -> Result<Self> {
+    fn open() -> Result<Self> { Self::open_mode(false) }
+
+    fn open_recovery() -> Result<Self> { Self::open_mode(true) }
+
+    fn open_mode(recover: bool) -> Result<Self> {
         let current = env::current_dir()?;
         let root = current.ancestors().find(|p| p.join(".forge").is_dir())
             .context("no FlowState workspace found")?.to_path_buf();
         let meta = root.join(".forge");
         check_node(&meta, true)?;
         let lock = lock_workspace(&meta)?;
+        if !recover { recovery::refuse_pending(&meta)?; }
         check_node(&meta.join("objects"), true)?;
-        check_node(&meta.join("state.json"), false)?;
-        let state: State = serde_json::from_slice(&read_bounded(&meta.join("state.json"), MAX_BLOB)?)?;
+        let state = recovery::read_state(&meta)?;
         validate_branch(&state.branch)?;
         ensure!(state.heads.contains_key(&state.branch), "missing current branch");
         Ok(Self { root, meta, state, _lock: lock })
@@ -228,40 +244,6 @@ impl Workspace {
         Ok(())
     }
 
-    fn checkout(&self, new_head: Option<&str>) -> Result<()> {
-        ensure!(self.state.staged.is_empty(), "commit staged changes first");
-        let old_tree = self.tree(self.head())?;
-        let new_tree = self.tree(new_head)?;
-        self.snapshot_budget(&new_tree, &BTreeMap::new(), &mut HashSet::new(), &mut BTreeMap::new())?;
-        for (path, id) in &old_tree {
-            ensure!(Object::Blob(read_bounded(&self.file(path)?, MAX_BLOB)?).record()?.id == *id,
-                "uncommitted change in {path}");
-        }
-        let mut writes = Vec::new();
-        for (path, id) in &new_tree {
-            if old_tree.get(path) == Some(id) { continue; }
-            let dest = self.file(path)?;
-            if !old_tree.contains_key(path) {
-                match fs::symlink_metadata(&dest) {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(err) => return Err(err.into()),
-                    Ok(_) => bail!("checkout would overwrite {path}"),
-                }
-            }
-            writes.push((dest, id));
-        }
-        // All resource/path/dirty checks precede writes. Retain IDs, not expanded file data.
-        for (dest, id) in writes {
-            let Object::Blob(data) = self.record(id)?.decode()? else { bail!("invalid tree blob"); };
-            fs::create_dir_all(dest.parent().context("missing parent")?)?;
-            atomic_write(&dest, &data)?;
-        }
-        for path in old_tree.keys().filter(|path| !new_tree.contains_key(*path)) {
-            fs::remove_file(self.file(path)?)?;
-        }
-        Ok(())
-    }
-
     fn upload_records(&self, head: &str, expected: Option<&str>) -> Result<Vec<ObjectRecord>> {
         let mut stack = vec![head.to_string()];
         let mut seen = HashSet::new();
@@ -326,10 +308,15 @@ fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
 }
 
 fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    #[cfg(test)] recovery_tests::checkpoint("atomic-temp")?;
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("path has no parent")?)?;
+    #[cfg(test)] recovery_tests::checkpoint("atomic-write")?;
     tmp.write_all(data)?;
+    #[cfg(test)] recovery_tests::checkpoint("atomic-sync")?;
     tmp.as_file().sync_all()?;
+    #[cfg(test)] recovery_tests::checkpoint("atomic-persist")?;
     tmp.persist(path)?;
+    #[cfg(test)] recovery_tests::checkpoint("atomic-persisted")?;
     Ok(())
 }
 
@@ -418,10 +405,15 @@ fn run(args: Args) -> Result<()> {
             fs::create_dir(&directory)?;
             let mut w = Workspace::init(&directory, Some(repository), Some(api.origin.to_string()))?;
             let head = download(&mut w, &api, "main")?;
-            w.checkout(head.as_deref())?;
-            w.state.heads.insert("main".into(), head);
-            w.save()?;
+            let mut after = w.state.clone();
+            after.heads.insert("main".into(), head);
+            w.checkout_transaction(recovery::Operation::Clone, after)?;
             println!("Cloned into {:?}", directory);
+        }
+        Command::Recover => {
+            let mut w = Workspace::open_recovery()?;
+            w.recover_pending()?;
+            println!("Checkout recovery complete (or no checkout pending)");
         }
         command => {
             let mut w = Workspace::open()?;
@@ -504,10 +496,10 @@ fn run(args: Args) -> Result<()> {
                 }
                 Command::Switch { name } => {
                     validate_branch(&name)?;
-                    let head = w.state.heads.get(&name).context("unknown branch")?;
-                    w.checkout(head.as_deref())?;
-                    w.state.branch = name;
-                    w.save()?;
+                    ensure!(w.state.heads.contains_key(&name), "unknown branch");
+                    let mut after = w.state.clone();
+                    after.branch = name;
+                    w.checkout_transaction(recovery::Operation::Switch, after)?;
                 }
                 Command::Push => {
                     let api = w.api(args.server)?;
@@ -528,9 +520,9 @@ fn run(args: Args) -> Result<()> {
                     if let Some(old) = w.head() {
                         ensure!(is_ancestor(&w, old, &head)?, "pull would overwrite divergent local history");
                     }
-                    w.checkout(Some(&head))?;
-                    w.state.heads.insert(branch, Some(head.clone()));
-                    w.save()?;
+                    let mut after = w.state.clone();
+                    after.heads.insert(branch, Some(head.clone()));
+                    w.checkout_transaction(recovery::Operation::Pull, after)?;
                     println!("Pulled {head}");
                 }
                 Command::Pr { command } => {
@@ -545,7 +537,7 @@ fn run(args: Args) -> Result<()> {
                     };
                     println!("{}", serde_json::to_string_pretty(&response)?);
                 }
-                Command::Init | Command::RepoCreate { .. } | Command::Clone { .. } => unreachable!(),
+                Command::Recover | Command::Init | Command::RepoCreate { .. } | Command::Clone { .. } => unreachable!(),
             }
         }
     }

@@ -1,8 +1,24 @@
 use super::*;
 
+fn checkout(w: &mut Workspace, head: Option<&str>) -> Result<()> {
+    let mut after = w.state.clone();
+    after
+        .heads
+        .insert(after.branch.clone(), head.map(str::to_owned));
+    after
+        .remote_heads
+        .insert(after.branch.clone(), head.map(str::to_owned));
+    w.checkout_transaction(recovery::Operation::Clone, after)
+}
+
 fn workspace() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
-    let w = Workspace::init(dir.path(), Some("owner/repo".into()), None).unwrap();
+    let w = Workspace::init(
+        dir.path(),
+        Some("owner/repo".into()),
+        Some("http://127.0.0.1:8080/".into()),
+    )
+    .unwrap();
     (dir, w)
 }
 fn head(tree: &ObjectRecord) -> ObjectRecord {
@@ -58,18 +74,18 @@ fn expanded_fixture() -> (ObjectRecord, ObjectRecord, ObjectRecord) {
 }
 #[test]
 fn checkout_resource_rejection_preserves_entire_workspace() {
-    let (_dir, w) = workspace();
+    let (_dir, mut w) = workspace();
     let (blob, tree, head) = expanded_fixture();
     for record in [&blob, &tree, &head] {
         w.write_record(record).unwrap();
     }
     let before = manifest(&w);
-    assert!(w.checkout(Some(&head.id)).is_err());
+    assert!(checkout(&mut w, Some(&head.id)).is_err());
     assert_eq!(manifest(&w), before);
 }
 
 // Controlled loopback response, no environment credentials or running server required.
-fn serve(value: Value) -> (Api, std::thread::JoinHandle<()>) {
+pub(super) fn serve(value: Value) -> (Api, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let data = value.to_string();
@@ -135,7 +151,7 @@ fn maximum_blob_cli_download_checkout_upload_roundtrip() {
     let downloaded = download(&mut w, &api, "main").unwrap();
     worker.join().unwrap();
     assert_eq!(downloaded.as_deref(), Some(head.id.as_str()));
-    w.checkout(downloaded.as_deref()).unwrap();
+    checkout(&mut w, downloaded.as_deref()).unwrap();
     assert_eq!(
         fs::read(w.root.join("maximum.bin")).unwrap(),
         vec![9; MAX_BLOB]
@@ -241,10 +257,17 @@ fn checkout_keeps_dirty_untracked_and_node_guards() {
     }
     fs::write(w.root.join("file"), b"untracked").unwrap();
     let before = manifest(&w);
-    assert!(w.checkout(Some(&head.id)).is_err());
+    assert!(checkout(&mut w, Some(&head.id)).is_err());
     assert_eq!(manifest(&w), before);
     w.state.heads.insert("main".into(), Some(head.id));
-    assert!(w.checkout(None).is_err());
+    w.state.heads.insert("empty".into(), None);
+    w.save().unwrap(); // The journal deliberately reads before-State from actual disk.
+    let before = manifest(&w);
+    let mut after = w.state.clone();
+    after.branch = "empty".into();
+    assert!(w
+        .checkout_transaction(recovery::Operation::Switch, after)
+        .is_err());
     assert_eq!(manifest(&w), before);
     // OS-independent node rejection also protects directory-as-file transitions.
     assert!(check_node(&w.meta, false).is_err());
