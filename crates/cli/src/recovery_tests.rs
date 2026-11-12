@@ -744,71 +744,326 @@ fn native_windows_sharing_failure_keeps_journal_and_recovers() {
     assert_target(&w, &after);
 }
 
-#[test]
-fn symlink_leaf_ancestor_and_metadata_refuse_without_touching_external_target() {
-    for node in ["a", "nested", ".forge/checkout.json"] {
-        let (_dir, mut w, after) = fixture();
+// This oracle never follows a reparse node, including directory junctions.
+#[derive(Debug, PartialEq, Eq)]
+struct ReparseEntry {
+    kind: &'static str,
+    attributes: u32,
+    bytes: Vec<u8>,
+    target: Option<PathBuf>,
+}
+fn reparse_manifest(root: &Path) -> BTreeMap<PathBuf, ReparseEntry> {
+    fn walk(root: &Path, path: &Path, out: &mut BTreeMap<PathBuf, ReparseEntry>) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        #[cfg(windows)]
+        let attributes = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes()
+        };
+        #[cfg(not(windows))]
+        let attributes = 0;
+        let link = meta.file_type().is_symlink() || attributes & 0x400 != 0;
+        let entry = ReparseEntry {
+            kind: if link {
+                "link"
+            } else if meta.is_dir() {
+                "dir"
+            } else {
+                "file"
+            },
+            attributes,
+            bytes: if !link && meta.is_file() && path.file_name().unwrap() == "workspace.lock" {
+                // The OS byte-range lock forbids reading this owned empty lockfile.
+                assert_eq!(meta.len(), 0);
+                vec![]
+            } else if !link && meta.is_file() {
+                fs::read(path).unwrap()
+            } else {
+                vec![]
+            },
+            target: if link {
+                Some(fs::read_link(path).unwrap())
+            } else {
+                None
+            },
+        };
+        out.insert(path.strip_prefix(root).unwrap().to_path_buf(), entry);
+        if !link && meta.is_dir() {
+            for child in fs::read_dir(path).unwrap() {
+                walk(root, &child.unwrap().path(), out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+// Retain on any panic/error: never let TempDir recursively clean a live link.
+// Successful cleanup validates both owned roots, unlinks only the verified link,
+// then proves neither tree contains reparse nodes before recursive removal.
+struct ReparseDirs {
+    root: PathBuf,
+    external: PathBuf,
+}
+impl ReparseDirs {
+    fn cleanup(
+        self,
+        link: &Path,
+        target: &Path,
+        directory: bool,
+        outside: &BTreeMap<PathBuf, ReparseEntry>,
+    ) {
+        assert_eq!(
+            fs::canonicalize(link).unwrap(),
+            fs::canonicalize(target).unwrap()
+        );
+        let manifest = reparse_manifest(&self.root);
+        assert_eq!(
+            manifest[link.strip_prefix(&self.root).unwrap()].kind,
+            "link"
+        );
+        #[cfg(windows)]
+        if directory {
+            fs::remove_dir(link).unwrap();
+        } else {
+            fs::remove_file(link).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = directory;
+            fs::remove_file(link).unwrap();
+        }
+        assert_eq!(
+            &reparse_manifest(&self.external),
+            outside,
+            "unlink changed outside target"
+        );
+        assert_eq!(
+            fs::symlink_metadata(link).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        for root in [&self.root, &self.external] {
+            assert_eq!(fs::canonicalize(root).unwrap(), *root);
+            assert!(reparse_manifest(root).values().all(|e| e.kind != "link"));
+            fs::remove_dir_all(root).unwrap();
+            assert!(!root.exists());
+        }
+        eprintln!(
+            "CLEANUP link-first: {} ; {}",
+            self.root.display(),
+            self.external.display()
+        );
+    }
+}
+
+fn exercise_reparse(node: &str, junction: bool, phase: &str) -> bool {
+    let (dir, mut w, after) = fixture();
+    let external = tempfile::tempdir().unwrap();
+    // keep() disables implicit recursive cleanup even if an assertion panics.
+    let dirs = ReparseDirs {
+        root: fs::canonicalize(dir.keep()).unwrap(),
+        external: fs::canonicalize(external.keep()).unwrap(),
+    };
+    eprintln!(
+        "FIXTURE node={node} junction={junction} phase={phase} root={} external={}",
+        dirs.root.display(),
+        dirs.external.display()
+    );
+    assert_eq!(fs::canonicalize(&dirs.root).unwrap(), dirs.root);
+    assert_eq!(fs::canonicalize(&dirs.external).unwrap(), dirs.external);
+    assert!(!dirs.external.starts_with(&dirs.root));
+    assert!(!dirs.root.starts_with(&dirs.external));
+    fs::write(dirs.external.join("sentinel"), b"do not touch").unwrap();
+    // Correct-looking bytes ensure a missing metadata node check cannot merely
+    // fail parsing an unrelated sentinel instead of detecting the reparse point.
+    if phase != "ordinary" || node == ".forge/checkout.json" {
         fault("journal-after", 0, false);
-        assert!(w
-            .checkout_transaction(recovery::Operation::Switch, after)
-            .is_err());
-        let external = tempfile::tempdir().unwrap();
-        fs::write(external.path().join("sentinel"), b"do not touch").unwrap();
-        let p = w.root.join(node);
-        if p.exists() {
+        let err = w
+            .checkout_transaction(recovery::Operation::Switch, after.clone())
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("injected I/O error at journal-after"));
+        if phase == "after" {
+            let journal = fs::read(w.meta.join("checkout.json")).unwrap();
+            w.recover_pending().unwrap();
+            assert_target(&w, &after);
+            fs::write(w.meta.join("checkout.json"), journal).unwrap();
+        }
+    }
+    let p = dirs.root.join(node);
+    let directory = node == "nested" || junction;
+    let target = if directory {
+        dirs.external.clone()
+    } else {
+        dirs.external.join(if node == ".forge/checkout.json" {
+            "journal"
+        } else {
+            "sentinel"
+        })
+    };
+    if node == ".forge/checkout.json" && !junction {
+        fs::copy(&p, &target).unwrap();
+    }
+    if p.exists() {
+        if p.is_dir() {
+            // Only the literal owned fixture file/empty directory; no recursion.
+            fs::remove_file(p.join("created-b")).unwrap();
+            fs::remove_dir(&p).unwrap();
+        } else {
             fs::remove_file(&p).unwrap();
         }
-        let target = if node == "nested" {
-            external.path().to_path_buf()
+    }
+    let setup_inside = reparse_manifest(&dirs.root);
+    let setup_outside = reparse_manifest(&dirs.external);
+    #[cfg(windows)]
+    let result = if junction {
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&p)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "junction setup failed: {output:?}");
+        Ok::<(), std::io::Error>(())
+    } else if directory {
+        std::os::windows::fs::symlink_dir(&target, &p)
+    } else {
+        std::os::windows::fs::symlink_file(&target, &p)
+    };
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(&target, &p);
+    if let Err(error) = result {
+        eprintln!(
+            "UNRUN node={node} phase={phase}: link creation failed: {error}; raw_os_error={:?}",
+            error.raw_os_error()
+        );
+        assert_eq!(
+            fs::symlink_metadata(&p).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(reparse_manifest(&dirs.root), setup_inside);
+        assert_eq!(reparse_manifest(&dirs.external), setup_outside);
+        // No link was created; both owned trees are checked before removal.
+        drop(w);
+        for root in [&dirs.root, &dirs.external] {
+            assert_eq!(fs::canonicalize(root).unwrap(), *root);
+            assert!(reparse_manifest(root).values().all(|e| e.kind != "link"));
+            fs::remove_dir_all(root).unwrap();
+            assert!(!root.exists());
+        }
+        eprintln!("CLEANUP no-link owned roots removed");
+        return false;
+    }
+    let meta = fs::symlink_metadata(&p).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{FileTypeExt, MetadataExt};
+        assert_ne!(meta.file_attributes() & 0x400, 0);
+        if !junction {
+            assert!(if directory {
+                meta.file_type().is_symlink_dir()
+            } else {
+                meta.file_type().is_symlink_file()
+            });
+        }
+        let tag = std::process::Command::new("fsutil.exe")
+            .args(["reparsepoint", "query"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(tag.status.success(), "reparse tag query failed: {tag:?}");
+        let text = String::from_utf8_lossy(&tag.stdout).to_lowercase();
+        assert!(
+            text.contains(if junction { "0xa0000003" } else { "0xa000000c" }),
+            "{text}"
+        );
+        eprintln!(
+            "REPARSE node={node} attributes={:#x} tag={} target={}",
+            meta.file_attributes(),
+            if junction { "0xa0000003" } else { "0xa000000c" },
+            fs::read_link(&p).unwrap().display()
+        );
+    }
+    #[cfg(not(windows))]
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(
+        fs::canonicalize(&p).unwrap(),
+        fs::canonicalize(&target).unwrap()
+    );
+    let before = reparse_manifest(&dirs.root);
+    let outside = reparse_manifest(&dirs.external);
+    assert_eq!(
+        fs::read(dirs.external.join("sentinel")).unwrap(),
+        b"do not touch"
+    );
+    let err = if phase == "ordinary" {
+        w.checkout_transaction(recovery::Operation::Switch, after)
+            .unwrap_err()
+    } else {
+        w.recover_pending().unwrap_err()
+    };
+    let reason = format!("{err:#}");
+    assert!(
+        reason.contains(if phase == "ordinary" && node == ".forge/checkout.json" {
+            "flow recover"
+        } else if cfg!(windows) {
+            "reparse points are unsupported"
         } else {
-            external.path().join("sentinel")
-        };
-        #[cfg(windows)]
-        let result = if node == "nested" {
-            std::os::windows::fs::symlink_dir(&target, &p)
-        } else {
-            std::os::windows::fs::symlink_file(&target, &p)
-        };
-        #[cfg(unix)]
-        let result = std::os::unix::fs::symlink(&target, &p);
-        if let Err(e) = result {
-            eprintln!("CAPABILITY UNAVAILABLE: symlink {node}: {e}");
+            "unsupported filesystem entry"
+        }),
+        "{reason}"
+    );
+    assert_eq!(
+        reparse_manifest(&dirs.root),
+        before,
+        "inside mutation: {node} {phase}"
+    );
+    assert_eq!(
+        reparse_manifest(&dirs.external),
+        outside,
+        "outside mutation: {node} {phase}"
+    );
+    eprintln!("EXECUTED node={node} junction={junction} phase={phase}: specific refusal; exact inside/outside manifests unchanged");
+    drop(w);
+    dirs.cleanup(&p, &target, directory, &outside);
+    true
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "requires real file/directory symlinks; run explicitly with --ignored --nocapture"
+)]
+fn symlink_leaf_ancestor_and_metadata_refuse_without_touching_external_target() {
+    let mut unavailable = 0;
+    let mut executed = 0;
+    for node in ["a", "nested", ".forge/checkout.json"] {
+        // The original three are pending recovery with State=before.
+        if !exercise_reparse(node, false, "before") {
+            unavailable += 1;
             continue;
         }
-        assert!(w.recover_pending().is_err(), "{node}");
-        assert!(fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
-        assert_eq!(
-            fs::read(external.path().join("sentinel")).unwrap(),
-            b"do not touch"
-        );
-        assert_eq!(fs::read(w.root.join("b")).unwrap(), b"old-b");
+        executed += 1;
+        for phase in ["ordinary", "after"] {
+            assert!(
+                exercise_reparse(node, false, phase),
+                "capability changed mid-run"
+            );
+        }
     }
+    eprintln!("ORIGINAL SUBCASES executed={executed} unrun={unavailable} total=3; ordinary/after extensions execute only when capable");
+    assert_eq!(
+        unavailable, 0,
+        "CAPABILITY UNAVAILABLE is NOT application rejection/pass"
+    );
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_junction_ancestor_refused_without_traversal() {
-    let (_dir, mut w, after) = fixture();
-    fault("journal-after", 0, false);
-    assert!(w
-        .checkout_transaction(recovery::Operation::Switch, after)
-        .is_err());
-    let external = tempfile::tempdir().unwrap();
-    fs::write(external.path().join("sentinel"), b"external").unwrap();
-    let junction = w.root.join("nested");
-    let out = std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&junction)
-        .arg(external.path())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "owned junction creation failed");
-    assert!(w.recover_pending().is_err());
-    assert_eq!(
-        fs::read(external.path().join("sentinel")).unwrap(),
-        b"external"
-    );
-    assert!(!external.path().join("created-b").exists());
+    for phase in ["ordinary", "before", "after"] {
+        assert!(exercise_reparse("nested", true, phase));
+    }
 }
 
 #[test]
