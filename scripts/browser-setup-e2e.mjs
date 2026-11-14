@@ -128,7 +128,7 @@ async function page() {
       if (value) await this.send('Input.insertText', { text: value });
     },
     async click(name) {
-      const box = await this.eval(`(() => { const xs = [...document.querySelectorAll('button')].filter(x => x.textContent.trim() === ${JSON.stringify(name)} && !x.disabled); if(xs.length !== 1) return null; xs[0].scrollIntoView(); const r=xs[0].getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+      const box = await this.eval(`(() => { const xs = [...document.querySelectorAll('button')].filter(x => (x.getAttribute('aria-label') ?? x.textContent.trim()) === ${JSON.stringify(name)} && !x.disabled); if(xs.length !== 1) return null; xs[0].scrollIntoView(); const r=xs[0].getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
       check(box, 'unique enabled button ' + name);
       await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...box, button: 'left', clickCount: 1 });
       await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...box, button: 'left', clickCount: 1 });
@@ -145,7 +145,7 @@ async function fields(p, name, bootstrap = secret) {
   await p.fill('Username', name); await p.fill('Kata sandi', password); await p.fill('Secret bootstrap operator', bootstrap);
 }
 async function login(p, name) {
-  await p.text('Selamat datang kembali');
+  await p.text('Masuk ke FlowState');
   await p.fill('Username', name); await p.fill('Kata sandi', password);
   await p.click('Masuk ke FlowState'); await p.text('Halo, ' + name + '.');
   await p.text('Repo kamu'); await p.cleared();
@@ -282,7 +282,7 @@ try {
   });
   await test('valid-setup', async () => {
     await p.fill('Secret bootstrap operator',secret); await p.click('Buat akun pemilik'); await p.text('Akun pemilik FlowState dibuat.');
-    await p.text('Selamat datang kembali'); await p.cleared(); equal(await p.eval(`document.getElementById('password').value`),'','setup password cleared');
+    await p.text('Masuk ke FlowState'); await p.cleared(); equal(await p.eval(`document.getElementById('password').value`),'','setup password cleared');
     equal(setupEvents().at(-1).status,201,'setup201'); await count(db,1,'owner');
   });
   await test('login-rejection-and-success', async () => {
@@ -295,7 +295,7 @@ try {
   });
   await test('stale-repeat-setup', async () => {
     const before=statusEvents().length; await fields(stale,'second'); await stale.click('Buat akun pemilik');
-    await stale.text('Setup sudah selesai.'); await stale.text('Selamat datang kembali'); await stale.cleared();
+    await stale.text('Setup sudah selesai.'); await stale.text('Masuk ke FlowState'); await stale.cleared();
     equal(setupEvents().at(-1).status,409,'initialized409'); equal(statusEvents().length-before,1,'one conflict status refresh');
     await count(db,1,'owner');
   });
@@ -314,7 +314,7 @@ try {
     equal(setupEvents().length,1,'uncertainty no automatic POST retry'); equal(setupEvents()[0].status,201,'uncertain commit201');
     equal(setupEvents()[0].responseDroppedAfterCommit,true,'uncertain response actually dropped');
     equal(statusEvents().length-before,1,'one failed refresh'); equal(statusEvents().at(-1).status,503,'fault injected503'); await count(fresh,1,'uncertainowner');
-    failStatus=false; mode='normal'; await q.send('Page.reload'); await q.text('Selamat datang kembali');
+    failStatus=false; mode='normal'; await q.send('Page.reload'); await q.text('Masuk ke FlowState');
     await q.cleared(); equal(setupEvents().length,1,'reload did not repeat setup'); await login(q,'uncertainowner');
   });
   await test('concurrent-claims', async () => {
@@ -322,7 +322,7 @@ try {
     await a.text('Siapkan akun pemilik'); await b.text('Siapkan akun pemilik');
     await fields(a,'claim_a'); await fields(b,'claim_b'); mode='barrier';
     await Promise.all([a.click('Buat akun pemilik'),b.click('Buat akun pemilik')]);
-    await a.text('Selamat datang kembali'); await b.text('Selamat datang kembali'); await a.cleared(); await b.cleared();
+    await a.text('Masuk ke FlowState'); await b.text('Masuk ke FlowState'); await a.cleared(); await b.cleared();
     equal(setupEvents().map(e=>e.status).sort(),[201,409],'one winner one conflict');
     equal(await sql('SELECT COUNT(*) FROM accounts',fresh),'1','concurrent exact one account');
     const winner=await sql('SELECT username FROM accounts',fresh); check(['claim_a','claim_b'].includes(winner),'known winning identity');

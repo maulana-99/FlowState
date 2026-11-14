@@ -6,7 +6,7 @@ The user rejected a recoloring of the old two-column dashboard and supplied a da
 
 ## Composition
 
-User subsequently requested an edge-to-edge full-page workspace: no outer margin, centered width cap, rounded frame or window shadow. Smoky transparency stays in the full-viewport shell and sidebar, not independent dashboard cards. A shared header carries identity and workspace context. Auth is a single centered form with no marketing hero or decorative terminal.
+User subsequently requested an edge-to-edge full-page workspace: no outer margin, centered width cap, rounded frame or window shadow. Smoky transparency stays in the full-viewport shell and sidebar, not independent dashboard cards. A shared header carries identity and workspace context. For login/setup the user supplied a separate reference: a single centered smoked-glass card on a near-black light-wash backdrop, decorative folder emblem, centered short title and restrained emerald accents. No workspace header, footer/tagline clutter, fake progress steps, marketing hero or terminal. Login has only username/password and “Masuk” (accessible name “Masuk ke FlowState”); first-owner setup retains its required bootstrap field and instructions. This card is specific to auth and does not restore an outer floating frame around the full-page workspace.
 
 Authenticated layout: narrow icon rail / repository library / work canvas. The rail exposes only real destinations: repositories and CLI access. Sidebar search filters local repository metadata without new API calls; the same filter is available on mobile. The primary screen has folder grid/list views, with repo creation disclosed by “Repo baru” instead of an always-visible form. Empty results distinguish no repositories from a filter miss.
 

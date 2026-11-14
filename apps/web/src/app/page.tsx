@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import RepoBrowser from "../components/RepoBrowser";
 import Icon from "../components/Icon";
 import RepositoryFolder from "../components/RepositoryFolder";
-import { MotionButton, MotionForm, MotionSection, MotionSelection, RepositoryTile } from "../components/MotionEffects";
+import { AuthEmblem, MotionButton, MotionForm, MotionSection, MotionSelection, RepositoryTile } from "../components/MotionEffects";
 import { request } from "./request";
 import { submitAccount as submitAccountRequest } from "./account-submission";
 
@@ -174,19 +174,19 @@ export default function Home() {
   return (
     <main className={`app-shell${user ? " is-workspace" : " is-auth"}${selectedRepository ? " has-open-repository" : ""}`}>
       <a className="skip-link" href="#workspace-content">Lewati ke konten</a>
-      <header className="app-header">
+      {user && <header className="app-header">
         <a className="brand" href="/" aria-label="FlowState beranda"><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="M6 21V7h16M6 14h12M17 21l5-7" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" /></svg></span>flowstate<span className="brand-period">.</span></a>
         <span className="header-context">{user ? (selectedRepository ? `${user.username} / ${selectedRepository.name}` : workspaceView === "access" ? "Token CLI" : `Halo, ${user.display_name}.`) : "Workspace pribadi"}</span>
         <div className="header-trailing"><span className="self-hosted"><Icon name="shield" /> Self-hosted</span>{user && <button className="text-button" onClick={logout}>Keluar</button>}</div>
-      </header>
+      </header>}
 
       {!user ? <section className="account-stage" id="workspace-content" tabIndex={-1}>
         {setupRequired === null ? <p className="account-loading" role="status">Memeriksa status akun…</p> : <>
-          <div className="account-card">
-            <span className="account-icon" aria-hidden="true"><Icon name={setupRequired ? "shield" : "repository"} /></span>
-            <h1>{setupRequired ? "Siapkan akun pemilik" : "Selamat datang kembali"}</h1>
-            <p className="account-description">{setupRequired ? "Buat akun pertama untuk mengamankan FlowState." : "Masuk untuk mengakses repositori privatmu."}</p>
-            <form onSubmit={submitAccount} className="form">
+          <MotionSection className="account-card" aria-labelledby="account-title">
+            <AuthEmblem><RepositoryFolder /></AuthEmblem>
+            <h1 id="account-title">{setupRequired ? "Siapkan akun pemilik" : "Masuk ke FlowState"}</h1>
+            <p className="account-description">{setupRequired ? "Buat akun pertama untuk mengamankan FlowState." : "Ruang privat untuk kodemu."}</p>
+            <form onSubmit={submitAccount} className="form" aria-busy={busy}>
               <label htmlFor="username">Username</label>
               <input id="username" value={username} onChange={event => setUsername(event.target.value.toLowerCase())} autoComplete="username" minLength={1} maxLength={63} pattern="[a-z0-9][a-z0-9_-]*" required placeholder="nama-kamu" />
               <label htmlFor="password">Kata sandi</label>
@@ -194,11 +194,10 @@ export default function Home() {
               {setupRequired && <><label htmlFor="bootstrap-secret">Secret bootstrap operator</label><input id="bootstrap-secret" type="password" value={bootstrapSecret} onChange={event => setBootstrapSecret(event.target.value)} autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={64} maxLength={64} pattern="[0-9a-f]{64}" required aria-describedby="bootstrap-help" /><p id="bootstrap-help" className="fine-print">Gunakan secret dari operator server, bukan kata sandi akun. Secret hanya dikirim saat setup.</p></>}
               {error && <p className="message error" role="alert">{error}</p>}
               {notice && <p className="message success" role="status">{notice}</p>}
-              <MotionButton className="primary-button" type="submit" disabled={busy}>{busy ? "Tunggu sebentar…" : setupRequired ? "Buat akun pemilik" : "Masuk ke FlowState"}<Icon name="arrowUpRight" /></MotionButton>
+              <MotionButton className="primary-button" type="submit" aria-label={setupRequired ? "Buat akun pemilik" : "Masuk ke FlowState"} disabled={busy}>{busy ? "Memproses…" : setupRequired ? "Buat akun pemilik" : "Masuk"}<Icon name="arrowRight" /></MotionButton>
             </form>
-            <p className="account-footnote"><Icon name="shield" />{setupRequired ? "Pendaftaran ditutup setelah akun pertama dibuat." : "Repo privat. Sesi hanya tersimpan di memori halaman ini."}</p>
-          </div>
-          <p className="account-signoff">Kodemu. Ruangmu. Flow-mu.</p>
+            <p className="account-footnote"><Icon name="shield" />{setupRequired ? "Pendaftaran ditutup setelah akun pertama dibuat." : "Sesi hanya disimpan di halaman ini."}</p>
+          </MotionSection>
         </>}
       </section> : <div className="workspace-layout">
         <aside className="navigation-rail" aria-label="Navigasi utama">
@@ -243,7 +242,6 @@ export default function Home() {
           </MotionSection>}
         </div>
       </div>}
-      {!user && <footer className="account-footer"><span>FlowState / forge-v1</span><span>Private by design.</span></footer>}
     </main>
   );
 }

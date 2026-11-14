@@ -43,6 +43,11 @@ export function RepositoryTile(props: HTMLMotionProps<"button">) {
   return <m.button {...props} initial={false} animate={reduced ? "still" : "closed"} whileHover={reduced ? undefined : "open"} whileFocus={reduced ? undefined : "open"} />;
 }
 
+export function AuthEmblem({ children }: { children: ReactNode }) {
+  const reduced = useMotionPreference();
+  return <m.div className="account-icon" aria-hidden="true" initial={false} animate={reduced ? "still" : "open"}>{children}</m.div>;
+}
+
 export function MotionSelection() {
   const reduced = useMotionPreference();
   return <m.span className="rail-indicator" aria-hidden="true" initial={reduced ? false : { opacity: 0, scaleY: .25 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: reduced ? 0 : .18, ease }} />;
