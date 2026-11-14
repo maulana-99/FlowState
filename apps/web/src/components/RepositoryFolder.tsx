@@ -1,0 +1,18 @@
+import { useId } from "react";
+
+/** Decorative 64px folder glyph; unique paint IDs allow many on one page. */
+export default function RepositoryFolder() {
+  const id = useId();
+  return (
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 64 64" width="64" height="64" fill="none">
+      <defs>
+        <linearGradient id={`${id}-back`} x1="12" y1="14" x2="48" y2="53" gradientUnits="userSpaceOnUse"><stop stopColor="#a4a5ae" /><stop offset="1" stopColor="#4c4d55" /></linearGradient>
+        <linearGradient id={`${id}-front`} x1="12" y1="29" x2="52" y2="58" gradientUnits="userSpaceOnUse"><stop stopColor="#9b9ca6" stopOpacity=".8" /><stop offset=".5" stopColor="#676872" stopOpacity=".7" /><stop offset="1" stopColor="#46474f" stopOpacity=".9" /></linearGradient>
+        <linearGradient id={`${id}-edge`} x1="15" y1="25" x2="48" y2="56" gradientUnits="userSpaceOnUse"><stop stopColor="white" stopOpacity=".45" /><stop offset="1" stopColor="white" stopOpacity=".08" /></linearGradient>
+      </defs>
+      <path d="M5 19a5 5 0 0 1 5-5h13l6 6h25a5 5 0 0 1 5 5v25a6 6 0 0 1-6 6H11a6 6 0 0 1-6-6V19Z" fill={`url(#${id}-back)`} />
+      <path d="M18 14h20l11 10v22H18V14Z" fill="#c8c9d0" /><path d="M24 10h18l10 10v26H24V10Z" fill="#e2e3e8" /><path d="M42 10v10h10" fill="#a9abb5" />
+      <path d="M4 29a5 5 0 0 1 5-5h17l6 5h23a5 5 0 0 1 5 5l-2 18a5 5 0 0 1-5 5H11a5 5 0 0 1-5-5L4 29Z" fill={`url(#${id}-front)`} stroke={`url(#${id}-edge)`} />
+    </svg>
+  );
+}

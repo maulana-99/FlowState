@@ -1,0 +1,32 @@
+# FlowState — smoky glass workspace
+
+## Visual authority
+
+The user rejected a recoloring of the old two-column dashboard and supplied a dark Finder/macOS-style reference: narrow icon rail, translucent library sidebar, dark open canvas, folder representations and restrained typography. The user explicitly requested glass/transparency. This supersedes the initial ice-blue split-screen proposal.
+
+## Composition
+
+One framed, smoky translucent application window, not independent dashboard cards. A shared header carries identity and workspace context. Auth is a single centered form with no marketing hero or decorative terminal.
+
+Authenticated layout: narrow icon rail / repository library / work canvas. The rail exposes only real destinations: repositories and CLI access. Sidebar search filters local repository metadata without new API calls; the same filter is available on mobile. The primary screen has folder grid/list views, with repo creation disclosed by “Repo baru” instead of an always-visible form. Empty results distinguish no repositories from a filter miss.
+
+Selecting a repository replaces the library with an actual file/preview workbench. Desktop has files on the left and code on the right; narrow widths stack these areas. CLI token creation and revocation live on a separate destination, not alongside repositories. User drafts and generated secrets remain in React memory as before; navigation is not credential storage.
+
+## Material and tokens
+
+Canonical tokens and responsive rules: `src/app/globals.css`.
+
+- Neutral charcoal desktop; window `rgba(15,16,20,.62)` with backdrop blur and a solid fallback.
+- Internal white highlights/dividers at low opacity; grayscale surfaces with no colored glow.
+- Foreground `#f0f0f2`, secondary `#c5c5cb`, muted `#a0a0a9`; pale-blue keyboard focus, restrained red/green feedback.
+- Content plane is translucent dark; code remains opaque `#0e0f13` for prolonged reading.
+- System sans for interface text and installed monospace for code/identifiers. No network fonts or new dependencies.
+- Native-style folder glyph is an authored decorative 64px SVG with per-instance paint IDs, not an image asset or product-data claim.
+
+At <=760px the library sidebar collapses, search stays available in main content, rail remains usable and explorer stacks. At <=420px repository grid uses one column. Lists, names, alerts and tokens wrap; code scrolls within its own panel. Every control uses native buttons/input/select and visible focus. Respect reduced motion and forced colors.
+
+## Behavior and verification boundaries
+
+API paths, Bearer sessions, bootstrap handling, native validation, uncertain-setup recovery and once-only PAT disclosure remain unchanged. Logout revocation UX and login-abuse limiting are deferred; no security closure from visual work.
+
+Verify production build, existing request/account tests, and real setup/login browser E2E when provisioned. Separately inspect desktop/mobile visual states with explicitly synthetic API fixtures; these screenshots are not backend evidence. Check repository/token navigation, on-demand composer, search and grid/list switching. This is not an accessibility-conformance or production-readiness certification.

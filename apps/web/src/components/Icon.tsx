@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 
 type IconProps = SVGProps<SVGSVGElement>;
-type IconName = "repository" | "folder" | "file" | "arrowUpRight" | "arrowLeft" | "close" | "plus";
+type IconName = "repository" | "folder" | "file" | "arrowUpRight" | "arrowLeft" | "close" | "plus" | "branch" | "shield" | "terminal" | "key";
 
 export default function Icon({ name, ...props }: IconProps & { name: IconName }) {
   const paths: Record<IconName, React.ReactNode> = {
@@ -12,6 +12,10 @@ export default function Icon({ name, ...props }: IconProps & { name: IconName })
     arrowLeft: <path d="m12 19-7-7 7-7M5 12h14" />,
     close: <path d="M6 6 18 18M18 6 6 18" />,
     plus: <path d="M12 5v14M5 12h14" />,
+    branch: <><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M6 7v10M18 7a8 8 0 0 1-8 8H6" /></>,
+    shield: <><path d="m12 3 8 3v6c0 4-5 7-8 9-3-2-8-5-8-9V6l8-3Z" /><path d="m8 12 3 3 5-6" /></>,
+    terminal: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3M13 15h4" /></>,
+    key: <><circle cx="8" cy="9" r="5" /><path d="m12 13 7 7 3-3-2-2-2 2M5 8h.01" /></>,
   };
   return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>{paths[name]}</svg>;
 }
