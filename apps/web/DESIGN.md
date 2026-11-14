@@ -20,16 +20,16 @@ Canonical tokens and responsive rules: `src/app/globals.css`.
 - Internal white highlights/dividers at low opacity; grayscale surfaces with no colored glow.
 - Foreground `#f0f0f2`, secondary `#c5c5cb`, muted `#a0a0a9`; pale-blue keyboard focus, restrained red/green feedback.
 - Content plane is translucent dark; code remains opaque `#0e0f13` for prolonged reading.
-- System sans for interface text and installed monospace for code/identifiers. No network fonts or new dependencies.
+- System sans for interface text and installed monospace for code/identifiers. No network fonts. The user explicitly authorized Motion for React as the animation dependency.
 - Native-style folder glyph is an authored decorative 64px SVG with per-instance paint IDs, not an image asset or product-data claim.
 
 At <=760px the library sidebar collapses, search stays available in main content, rail remains usable and explorer stacks. At <=420px repository grid uses one column. Lists, names, alerts and tokens wrap; code scrolls within its own panel. Every control uses native buttons/input/select and visible focus. Respect reduced motion and forced colors.
 
 ## Motion
 
-User requested the repository-folder glyph closed at rest, opening and lifting decorative sheets on hover/focus, plus restrained supporting animation. The glyph uses CSS transform/opacity only: front folds down, two papers fan upward; no request or real file-content preview is triggered by hovering. Fine-pointer hover and keyboard focus share the effect. Touch and click still immediately open the repo, with no extra tap or hover dependency.
+User requested the repository-folder glyph closed at rest, opening and lifting decorative sheets on hover/focus, plus restrained supporting animation. The user subsequently required Motion for React (`motion/react`), superseding the CSS-only implementation. A shared `LazyMotion`/`domAnimation` provider and native `m` elements drive folder variants: the front folds down and spring-driven papers fan upward. No request or real file-content preview is triggered by hovering. Fine-pointer hover and keyboard focus share the effect. Touch and click still immediately open the repo, with no extra tap or hover dependency.
 
-Supporting motion is limited to the selected-rail marker, view/composer arrival, nested-list expansion, filename/code arrival and button press feedback (120–180ms). Folder material motion is280–340ms with natural deceleration. No loops, scroll choreography, persistent will-change, animation library, or artificial loading delays. Content is visible without animations. Reduced motion removes keyframes/transitions and keeps the decorative folder closed; selection/focus/chevron state and actual controls remain meaningful.
+Supporting Motion elements cover the selected-rail marker, view/composer arrival, nested-list/chevron expansion, filename/code arrival and button press feedback (120–180ms). Folder springs use stiffness300/damping30/mass0.8; close duration180ms. No competing spatial CSS keyframes/transitions, loops, scroll choreography, persistent will-change, or artificial loading delays. Content is visible without animations. A `useSyncExternalStore` media subscription updates a shared reduced-motion context live (conservative SSR default); `MotionConfig` and explicit still variants remove movement, with CSS safety guards. The folder stays closed while focus/selection/chevron state and native controls remain meaningful. No delayed exit mounts of forms, credentials or file content. Measured Next production route First Load JS increased from110kB to157kB (approximately47kB/43%). `LazyMotion` selects `domAnimation` features but imports them synchronously; this is not deferred feature loading. This is the measured cost of the explicitly requested library, not a frame-time or performance certification.
 
 ## Behavior and verification boundaries
 

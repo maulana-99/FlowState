@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Icon from "./Icon";
+import { m } from "motion/react";
+import { useMotionPreference } from "./MotionEffects";
 
 type Repository = { owner: string; name: string; default_branch: string };
 type Entry = { name: string; path: string; type: "directory" | "file"; blob: string | null };
@@ -20,6 +22,7 @@ async function getJson<T>(url: string, token: string, signal: AbortSignal): Prom
 }
 
 export default function RepoBrowser({ repository, token, onBack }: Props) {
+  const reduced = useMotionPreference();
   const [branch, setBranch] = useState(repository.default_branch);
   const [branches, setBranches] = useState<string[]>([repository.default_branch]);
   const [selectedFile, setSelectedFile] = useState("");
@@ -127,25 +130,25 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
     setBranch(nextBranch);
   }
 
-  function renderEntries(entries: Entry[]) {
-    return <ul className="tree-list">{entries.map(entry => {
+  function renderEntries(entries: Entry[], nested = false) {
+    return <m.ul className="tree-list" initial={nested && !reduced ? { opacity: .55, y: -3 } : false} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }}>{entries.map(entry => {
       const isDirectory = entry.type === "directory";
       const isExpanded = expanded.has(entry.path);
       const directory = directories.get(entry.path);
       const childrenId = `${treeId}-${encodeURIComponent(entry.path)}`;
       return <li key={entry.path}>
         <button type="button" className={`browser-entry${selectedFile === entry.path ? " selected" : ""}`} id={isDirectory ? `${childrenId}-toggle` : undefined} aria-label={`${isDirectory ? "Folder" : "Buka pratinjau"} ${entry.name}`} aria-expanded={isDirectory ? isExpanded : undefined} aria-controls={isDirectory ? childrenId : undefined} aria-current={selectedFile === entry.path ? "true" : undefined} onClick={() => isDirectory ? toggleDirectory(entry) : setSelectedFile(entry.path)}>
-          <span className={`tree-chevron${isExpanded ? " expanded" : ""}${isDirectory ? "" : " spacer"}`} aria-hidden="true"><Icon name="chevronRight" /></span>
+          <m.span className={`tree-chevron${isExpanded ? " expanded" : ""}${isDirectory ? "" : " spacer"}`} initial={false} animate={{ rotate: isExpanded ? 90 : 0 }} transition={{ duration: reduced ? 0 : .16 }} aria-hidden="true"><Icon name="chevronRight" /></m.span>
           <span className={`browser-entry-icon ${entry.type}`} aria-hidden="true"><Icon name={isDirectory ? "folder" : "file"} /></span>
           <span className="browser-entry-name">{entry.name}</span>
         </button>
         {isDirectory && <div id={childrenId} hidden={!isExpanded} className="tree-directory-children">
           {isExpanded && directory?.loading && <p className="tree-status" role="status">Memuat {entry.name}…</p>}
           {isExpanded && directory?.error && <div className="tree-error"><p role="alert">{directory.error}</p><button type="button" onClick={event => loadDirectory(entry.path, event.currentTarget)} aria-disabled={directory.loading} aria-label={`Coba lagi folder ${entry.name}`}>{directory.loading ? "Memuat…" : "Coba lagi"}</button></div>}
-          {isExpanded && directory && !directory.loading && !directory.error && (directory.entries.length ? renderEntries(directory.entries) : <p className="tree-status">Folder kosong.</p>)}
+          {isExpanded && directory && !directory.loading && !directory.error && (directory.entries.length ? renderEntries(directory.entries, true) : <p className="tree-status">Folder kosong.</p>)}
         </div>}
       </li>;
-    })}</ul>;
+    })}</m.ul>;
   }
 
   return (
@@ -164,10 +167,10 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
           {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>Buat commit pertama lewat CLI, lalu push ke branch {branch}.</p></div> : browse.entries.length === 0 ? <p className="browser-message">Belum ada file.</p> : <div className="browser-entries">{renderEntries(browse.entries)}</div>)}
         </nav>
         {selectedFile ? <section className="file-preview" aria-label={`Pratinjau ${selectedFile}`}>
-          <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><h2 key={selectedFile}>{selectedFile}</h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
+          <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><m.h2 key={selectedFile} initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }}>{selectedFile}</m.h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
           {fileLoading && <p className="browser-message" role="status">Memuat file…</p>}
           {fileError && <p className="browser-message browser-error" role="alert">{fileError}</p>}
-          {blob?.preview.kind === "text" && <pre className="file-content" tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></pre>}
+          {blob?.preview.kind === "text" && <m.pre className="file-content" initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }} tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></m.pre>}
           {blob?.preview.kind === "unavailable" && <p className="browser-message">{blob.preview.reason === "binary" ? "File biner tidak bisa ditampilkan sebagai teks." : "File terlalu besar untuk pratinjau."}</p>}
           {blob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(blob.size)} byte</p>}
         </section> : <section className="preview-placeholder" aria-label="Pratinjau file"><Icon name="file" /><h2>Pilih file untuk mulai membaca.</h2><p>Folder tetap terbuka saat kamu membaca.<br />Pilih file dari tree untuk melihat isinya.</p><span>Snapshot branch <code>{branch}</code></span></section>}
