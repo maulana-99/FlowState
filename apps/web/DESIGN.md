@@ -6,11 +6,11 @@ The user rejected a recoloring of the old two-column dashboard and supplied a da
 
 ## Composition
 
-One framed, smoky translucent application window, not independent dashboard cards. A shared header carries identity and workspace context. Auth is a single centered form with no marketing hero or decorative terminal.
+User subsequently requested an edge-to-edge full-page workspace: no outer margin, centered width cap, rounded frame or window shadow. Smoky transparency stays in the full-viewport shell and sidebar, not independent dashboard cards. A shared header carries identity and workspace context. Auth is a single centered form with no marketing hero or decorative terminal.
 
 Authenticated layout: narrow icon rail / repository library / work canvas. The rail exposes only real destinations: repositories and CLI access. Sidebar search filters local repository metadata without new API calls; the same filter is available on mobile. The primary screen has folder grid/list views, with repo creation disclosed by “Repo baru” instead of an always-visible form. Empty results distinguish no repositories from a filter miss.
 
-Selecting a repository replaces the library with an actual file/preview workbench. Desktop has files on the left and code on the right; narrow widths stack these areas. CLI token creation and revocation live on a separate destination, not alongside repositories. User drafts and generated secrets remain in React memory as before; navigation is not credential storage.
+Selecting a repository replaces the library with a persistent nested folder/file list and preview workbench. Root stays visible; folders expand inline on demand and keep their expansion/preview when another file is selected. Nested requests are cached per branch, cancellable, and have inline loading/error/retry. A folder response with a changed HEAD clears cached tree/preview and reloads the root with notice; retry retains a focusable button while loading and returns focus to its folder on success. This detects changes on directory reads, not an atomic immutable-snapshot or live-update guarantee across branch-based API requests. No eager full-repo traversal or new endpoints. Use native nested lists/disclosure buttons with aria-expanded, not an incomplete ARIA tree widget. Desktop has files on the left and code on the right; narrow widths stack these areas without hiding the folder panel. CLI token creation and revocation live on a separate destination, not alongside repositories. User drafts and generated secrets remain in React memory as before; navigation is not credential storage.
 
 ## Material and tokens
 

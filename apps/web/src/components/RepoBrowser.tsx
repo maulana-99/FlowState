@@ -1,14 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Icon from "./Icon";
 
 type Repository = { owner: string; name: string; default_branch: string };
 type Entry = { name: string; path: string; type: "directory" | "file"; blob: string | null };
-type Crumb = { name: string; path: string };
-type Browse = { repository: { owner: string; name: string }; branch: string; head: string | null; path: string; breadcrumbs: Crumb[]; entries: Entry[] };
+type Browse = { repository: { owner: string; name: string }; branch: string; head: string | null; path: string; breadcrumbs: { name: string; path: string }[]; entries: Entry[] };
 type Blob = { path: string; size: number; preview: { kind: "text"; encoding: "utf-8"; content: string } | { kind: "unavailable"; reason: "binary" | "too_large" } };
-
+type DirectoryState = { entries: Entry[]; loading: boolean; error: string };
 type Props = { repository: Repository; token: string; onBack: () => void };
 
 async function getJson<T>(url: string, token: string, signal: AbortSignal): Promise<T> {
@@ -23,14 +22,20 @@ async function getJson<T>(url: string, token: string, signal: AbortSignal): Prom
 export default function RepoBrowser({ repository, token, onBack }: Props) {
   const [branch, setBranch] = useState(repository.default_branch);
   const [branches, setBranches] = useState<string[]>([repository.default_branch]);
-  const [path, setPath] = useState("");
   const [selectedFile, setSelectedFile] = useState("");
   const [browse, setBrowse] = useState<Browse | null>(null);
+  const [directories, setDirectories] = useState(new Map<string, DirectoryState>());
+  const [expanded, setExpanded] = useState(new Set<string>());
   const [blob, setBlob] = useState<Blob | null>(null);
   const [loading, setLoading] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [error, setError] = useState("");
   const [fileError, setFileError] = useState("");
+  const [treeRevision, setTreeRevision] = useState(0);
+  const [treeNotice, setTreeNotice] = useState("");
+  const treeHeaderRef = useRef<HTMLDivElement>(null);
+  const pendingDirectories = useRef(new Map<string, AbortController>());
+  const treeId = useId();
   const base = `/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
 
   useEffect(() => {
@@ -43,16 +48,25 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const pending = pendingDirectories.current;
+    pending.forEach(request => request.abort());
+    pending.clear();
+    setDirectories(new Map());
+    setExpanded(new Set());
     setLoading(true);
     setError("");
     setBrowse(null);
-    const query = new URLSearchParams({ ref: branch, path });
+    const query = new URLSearchParams({ ref: branch, path: "" });
     getJson<Browse>(`${base}/browse?${query}`, token, controller.signal)
-      .then(setBrowse)
+      .then(result => { if (!controller.signal.aborted) setBrowse(result); })
       .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Isi repo tidak dapat dibaca."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [base, token, branch, path]);
+    return () => {
+      controller.abort();
+      pending.forEach(request => request.abort());
+      pending.clear();
+    };
+  }, [base, token, branch, treeRevision]);
 
   useEffect(() => {
     if (!selectedFile) return;
@@ -68,50 +82,95 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
     return () => controller.abort();
   }, [base, token, branch, selectedFile]);
 
-  function openDirectory(nextPath: string) {
-    setSelectedFile("");
-    setBlob(null);
-    setPath(nextPath);
+  function loadDirectory(path: string, retryButton?: HTMLButtonElement) {
+    if (pendingDirectories.current.has(path)) return;
+    const controller = new AbortController();
+    pendingDirectories.current.set(path, controller);
+    setDirectories(current => new Map(current).set(path, { entries: current.get(path)?.entries ?? [], loading: true, error: current.get(path)?.error ?? "" }));
+    const query = new URLSearchParams({ ref: branch, path });
+    getJson<Browse>(`${base}/browse?${query}`, token, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return;
+        if (result.head !== browse?.head) {
+          setSelectedFile("");
+          setBlob(null);
+          setTreeNotice("Branch berubah di server. Tree diperbarui; pilih file lagi.");
+          treeHeaderRef.current?.focus();
+          setTreeRevision(current => current + 1);
+          return;
+        }
+        if (retryButton && document.activeElement === retryButton) document.getElementById(`${treeId}-${encodeURIComponent(path)}-toggle`)?.focus();
+        setDirectories(current => new Map(current).set(path, { entries: result.entries, loading: false, error: "" }));
+      })
+      .catch(cause => {
+        if (!controller.signal.aborted) setDirectories(current => new Map(current).set(path, { entries: [], loading: false, error: cause instanceof Error ? cause.message : "Folder tidak dapat dibaca." }));
+      })
+      .finally(() => {
+        if (pendingDirectories.current.get(path) === controller) pendingDirectories.current.delete(path);
+      });
+  }
+
+  function toggleDirectory(entry: Entry) {
+    const next = !expanded.has(entry.path);
+    setExpanded(current => {
+      const updated = new Set(current);
+      if (next) updated.add(entry.path); else updated.delete(entry.path);
+      return updated;
+    });
+    if (next && !directories.has(entry.path)) loadDirectory(entry.path);
   }
 
   function chooseBranch(nextBranch: string) {
     setSelectedFile("");
     setBlob(null);
-    setPath("");
+    setTreeNotice("");
     setBranch(nextBranch);
+  }
+
+  function renderEntries(entries: Entry[]) {
+    return <ul className="tree-list">{entries.map(entry => {
+      const isDirectory = entry.type === "directory";
+      const isExpanded = expanded.has(entry.path);
+      const directory = directories.get(entry.path);
+      const childrenId = `${treeId}-${encodeURIComponent(entry.path)}`;
+      return <li key={entry.path}>
+        <button type="button" className={`browser-entry${selectedFile === entry.path ? " selected" : ""}`} id={isDirectory ? `${childrenId}-toggle` : undefined} aria-label={`${isDirectory ? "Folder" : "Buka pratinjau"} ${entry.name}`} aria-expanded={isDirectory ? isExpanded : undefined} aria-controls={isDirectory ? childrenId : undefined} aria-current={selectedFile === entry.path ? "true" : undefined} onClick={() => isDirectory ? toggleDirectory(entry) : setSelectedFile(entry.path)}>
+          <span className={`tree-chevron${isExpanded ? " expanded" : ""}${isDirectory ? "" : " spacer"}`} aria-hidden="true"><Icon name="chevronRight" /></span>
+          <span className={`browser-entry-icon ${entry.type}`} aria-hidden="true"><Icon name={isDirectory ? "folder" : "file"} /></span>
+          <span className="browser-entry-name">{entry.name}</span>
+        </button>
+        {isDirectory && <div id={childrenId} hidden={!isExpanded} className="tree-directory-children">
+          {isExpanded && directory?.loading && <p className="tree-status" role="status">Memuat {entry.name}…</p>}
+          {isExpanded && directory?.error && <div className="tree-error"><p role="alert">{directory.error}</p><button type="button" onClick={event => loadDirectory(entry.path, event.currentTarget)} aria-disabled={directory.loading} aria-label={`Coba lagi folder ${entry.name}`}>{directory.loading ? "Memuat…" : "Coba lagi"}</button></div>}
+          {isExpanded && directory && !directory.loading && !directory.error && (directory.entries.length ? renderEntries(directory.entries) : <p className="tree-status">Folder kosong.</p>)}
+        </div>}
+      </li>;
+    })}</ul>;
   }
 
   return (
     <section className="repo-browser" aria-label={`Isi repo ${repository.owner}/${repository.name}`}>
-      <div className="repo-browser-top">
-        <button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button>
-        <span className="browser-private"><Icon name="shield" /> Repo privat</span>
-      </div>
+      <div className="repo-browser-top"><button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button><span className="browser-private"><Icon name="shield" /> Repo privat</span></div>
       <div className="browser-title-row">
         <div><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1><p className="browser-subtitle">Jelajahi folder dan file pada snapshot branch yang dipilih.</p></div>
         <label className="branch-picker">Branch <select value={branch} onChange={event => chooseBranch(event.target.value)}>{branches.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
       </div>
       <div className="explorer-workbench">
-      <div className="browser-shell">
-        <div className="browser-toolbar">
-          <nav aria-label="Lokasi folder" className="browser-crumbs">
-            {(browse?.breadcrumbs ?? [{ name: "root", path: "" }]).map((crumb, index, all) => <span key={crumb.path || "root"}><button type="button" onClick={() => openDirectory(crumb.path)} aria-current={index === all.length - 1 ? "page" : undefined}>{crumb.name}</button>{index < all.length - 1 && <span aria-hidden="true">/</span>}</span>)}
-          </nav>
-          {browse?.head && <span className="browser-head" title={browse.head}>HEAD {browse.head.slice(0, 8)}</span>}
-        </div>
-        {error && <p className="browser-message browser-error" role="alert">{error}</p>}
-        {loading && <p className="browser-message" role="status">Memuat isi repo…</p>}
-        {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>Buat commit pertama lewat CLI, lalu push ke branch {branch}.</p></div> : browse.entries.length === 0 ? <div className="browser-empty"><Icon name="folder" /><h2>Folder kosong.</h2><p>Belum ada file di lokasi ini.</p></div> : <div className="browser-entries" role="list">{browse.entries.map(entry => <div role="listitem" key={entry.path}><button type="button" className={`browser-entry ${selectedFile === entry.path ? "selected" : ""}`} aria-label={`${entry.type === "directory" ? "Buka folder" : "Buka pratinjau"} ${entry.name}`} aria-current={selectedFile === entry.path ? "true" : undefined} onClick={() => entry.type === "directory" ? openDirectory(entry.path) : setSelectedFile(entry.path)}><span className={`browser-entry-icon ${entry.type}`} aria-hidden="true"><Icon name={entry.type === "directory" ? "folder" : "file"} /></span><span className="browser-entry-name">{entry.name}</span><span className="browser-entry-type">{entry.type === "directory" ? "FOLDER" : "FILE"}</span><span className="browser-entry-arrow"><Icon name="arrowUpRight" /></span></button></div>)}</div>)}
-      </div>
-      {selectedFile && <section className="file-preview" aria-label={`Pratinjau ${selectedFile}`}>
-        <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><h2>{selectedFile}</h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
-        {fileLoading && <p className="browser-message" role="status">Memuat file…</p>}
-        {fileError && <p className="browser-message browser-error" role="alert">{fileError}</p>}
-        {blob?.preview.kind === "text" && <pre className="file-content" tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></pre>}
-        {blob?.preview.kind === "unavailable" && <p className="browser-message">{blob.preview.reason === "binary" ? "File biner tidak bisa ditampilkan sebagai teks." : "File terlalu besar untuk pratinjau."}</p>}
-        {blob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(blob.size)} byte</p>}
-      </section>}
-      {!selectedFile && <section className="preview-placeholder" aria-label="Pratinjau file"><Icon name="file" /><h2>Pilih file untuk mulai membaca.</h2><p>Buka file dari daftar untuk melihat isinya.<br />Preview teks akan terbuka di sini.</p><span>Snapshot branch <code>{branch}</code></span></section>}
+        <nav className="browser-shell" aria-label="Tree folder dan file" aria-busy={loading}>
+          <div className="browser-toolbar" ref={treeHeaderRef} tabIndex={-1}><span className="tree-root"><Icon name="folder" /> {repository.name}</span>{browse?.head && <span className="browser-head" title={browse.head}>HEAD {browse.head.slice(0, 8)}</span>}</div>
+          {treeNotice && <p className="tree-status" role="status">{treeNotice}</p>}
+          {error && <p className="browser-message browser-error" role="alert">{error}</p>}
+          {loading && <p className="browser-message" role="status">Memuat isi repo…</p>}
+          {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>Buat commit pertama lewat CLI, lalu push ke branch {branch}.</p></div> : browse.entries.length === 0 ? <p className="browser-message">Belum ada file.</p> : <div className="browser-entries">{renderEntries(browse.entries)}</div>)}
+        </nav>
+        {selectedFile ? <section className="file-preview" aria-label={`Pratinjau ${selectedFile}`}>
+          <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><h2>{selectedFile}</h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
+          {fileLoading && <p className="browser-message" role="status">Memuat file…</p>}
+          {fileError && <p className="browser-message browser-error" role="alert">{fileError}</p>}
+          {blob?.preview.kind === "text" && <pre className="file-content" tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></pre>}
+          {blob?.preview.kind === "unavailable" && <p className="browser-message">{blob.preview.reason === "binary" ? "File biner tidak bisa ditampilkan sebagai teks." : "File terlalu besar untuk pratinjau."}</p>}
+          {blob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(blob.size)} byte</p>}
+        </section> : <section className="preview-placeholder" aria-label="Pratinjau file"><Icon name="file" /><h2>Pilih file untuk mulai membaca.</h2><p>Folder tetap terbuka saat kamu membaca.<br />Pilih file dari tree untuk melihat isinya.</p><span>Snapshot branch <code>{branch}</code></span></section>}
       </div>
     </section>
   );
