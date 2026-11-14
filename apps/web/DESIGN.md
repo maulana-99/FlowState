@@ -25,6 +25,12 @@ Canonical tokens and responsive rules: `src/app/globals.css`.
 
 At <=760px the library sidebar collapses, search stays available in main content, rail remains usable and explorer stacks. At <=420px repository grid uses one column. Lists, names, alerts and tokens wrap; code scrolls within its own panel. Every control uses native buttons/input/select and visible focus. Respect reduced motion and forced colors.
 
+## Motion
+
+User requested the repository-folder glyph closed at rest, opening and lifting decorative sheets on hover/focus, plus restrained supporting animation. The glyph uses CSS transform/opacity only: front folds down, two papers fan upward; no request or real file-content preview is triggered by hovering. Fine-pointer hover and keyboard focus share the effect. Touch and click still immediately open the repo, with no extra tap or hover dependency.
+
+Supporting motion is limited to the selected-rail marker, view/composer arrival, nested-list expansion, filename/code arrival and button press feedback (120–180ms). Folder material motion is280–340ms with natural deceleration. No loops, scroll choreography, persistent will-change, animation library, or artificial loading delays. Content is visible without animations. Reduced motion removes keyframes/transitions and keeps the decorative folder closed; selection/focus/chevron state and actual controls remain meaningful.
+
 ## Behavior and verification boundaries
 
 API paths, Bearer sessions, bootstrap handling, native validation, uncertain-setup recovery and once-only PAT disclosure remain unchanged. Logout revocation UX and login-abuse limiting are deferred; no security closure from visual work.

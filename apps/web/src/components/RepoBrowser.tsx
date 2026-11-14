@@ -164,7 +164,7 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
           {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>Buat commit pertama lewat CLI, lalu push ke branch {branch}.</p></div> : browse.entries.length === 0 ? <p className="browser-message">Belum ada file.</p> : <div className="browser-entries">{renderEntries(browse.entries)}</div>)}
         </nav>
         {selectedFile ? <section className="file-preview" aria-label={`Pratinjau ${selectedFile}`}>
-          <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><h2>{selectedFile}</h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
+          <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><h2 key={selectedFile}>{selectedFile}</h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
           {fileLoading && <p className="browser-message" role="status">Memuat file…</p>}
           {fileError && <p className="browser-message browser-error" role="alert">{fileError}</p>}
           {blob?.preview.kind === "text" && <pre className="file-content" tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></pre>}
