@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Icon from "./Icon";
+import CodeContent from "./CodeContent";
+import RawFileActions from "./RawFileActions";
 import { m } from "motion/react";
 import { useMotionPreference } from "./MotionEffects";
 
@@ -36,10 +38,22 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
   const [fileError, setFileError] = useState("");
   const [treeRevision, setTreeRevision] = useState(0);
   const [treeNotice, setTreeNotice] = useState("");
+  const [cloneNotice, setCloneNotice] = useState("");
+  const cloneCommand = `flow clone ${repository.owner}/${repository.name} ${repository.name}`;
+
+  async function copyCloneCommand() {
+    try {
+      await navigator.clipboard.writeText(cloneCommand);
+      setCloneNotice("Perintah clone disalin.");
+    } catch {
+      setCloneNotice("Clipboard tidak tersedia. Salin perintah di atas secara manual.");
+    }
+  }
   const treeHeaderRef = useRef<HTMLDivElement>(null);
   const pendingDirectories = useRef(new Map<string, AbortController>());
   const treeId = useId();
   const base = `/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
+  const currentBlob = blob?.path === selectedFile ? blob : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -153,14 +167,14 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
 
   return (
     <section className="repo-browser" aria-label={`Isi repo ${repository.owner}/${repository.name}`}>
-      <div className="repo-browser-top"><button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button><span className="browser-private"><Icon name="shield" /> Repo privat</span></div>
+      <div className="repo-browser-top"><button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button><div className="repo-clone-tools"><span className="browser-private"><Icon name="shield" /> Repo privat</span><details><summary className="text-button">Clone repo</summary><div className="repo-clone-panel"><p>Gunakan CLI FlowState dengan server dan token yang sudah dikonfigurasi.</p><code>{cloneCommand}</code><button className="text-button" type="button" onClick={copyCloneCommand}>Salin perintah clone</button><span role="status">{cloneNotice}</span></div></details></div></div>
       <div className="browser-title-row">
-        <div><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1><p className="browser-subtitle">Jelajahi folder dan file pada snapshot branch yang dipilih.</p></div>
-        <label className="branch-picker">Branch <select value={branch} onChange={event => chooseBranch(event.target.value)}>{branches.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+        <div><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1><p className="browser-subtitle">Folder dan pratinjau dimuat terpisah dari branch yang dipilih.</p></div>
+        <label className="branch-picker"><span>Branch</span><span className="select-control branch-control"><Icon name="branch" /><select value={branch} onChange={event => chooseBranch(event.target.value)}>{branches.map(item => <option key={item} value={item}>{item}</option>)}</select></span></label>
       </div>
       <div className="explorer-workbench">
         <nav className="browser-shell" aria-label="Tree folder dan file" aria-busy={loading}>
-          <div className="browser-toolbar" ref={treeHeaderRef} tabIndex={-1}><span className="tree-root"><Icon name="folder" /> {repository.name}</span>{browse?.head && <span className="browser-head" title={browse.head}>HEAD {browse.head.slice(0, 8)}</span>}</div>
+          <div className="browser-toolbar" ref={treeHeaderRef} tabIndex={-1}><span className="tree-root"><Icon name="folder" /> {repository.name}</span>{browse?.head && <span className="browser-head" title={browse.head}>Tree HEAD {browse.head.slice(0, 8)}</span>}</div>
           {treeNotice && <p className="tree-status" role="status">{treeNotice}</p>}
           {error && <p className="browser-message browser-error" role="alert">{error}</p>}
           {loading && <p className="browser-message" role="status">Memuat isi repo…</p>}
@@ -170,9 +184,10 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
           <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><m.h2 key={selectedFile} initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }}>{selectedFile}</m.h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
           {fileLoading && <p className="browser-message" role="status">Memuat file…</p>}
           {fileError && <p className="browser-message browser-error" role="alert">{fileError}</p>}
-          {blob?.preview.kind === "text" && <m.pre className="file-content" initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }} tabIndex={0} aria-label={`Isi file ${selectedFile}`}><code>{blob.preview.content}</code></m.pre>}
-          {blob?.preview.kind === "unavailable" && <p className="browser-message">{blob.preview.reason === "binary" ? "File biner tidak bisa ditampilkan sebagai teks." : "File terlalu besar untuk pratinjau."}</p>}
-          {blob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(blob.size)} byte</p>}
+          {!fileLoading && currentBlob?.preview.kind === "text" && <RawFileActions key={selectedFile} path={selectedFile} content={currentBlob.preview.content} />}
+          {currentBlob?.preview.kind === "text" && <m.pre className="file-content" initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }} tabIndex={0} aria-label={`Isi file ${selectedFile}`}><CodeContent content={currentBlob.preview.content} filename={selectedFile} /></m.pre>}
+          {currentBlob?.preview.kind === "unavailable" && <p className="browser-message">{currentBlob.preview.reason === "binary" ? "File biner tidak bisa ditampilkan sebagai teks." : "File terlalu besar untuk pratinjau."}</p>}
+          {currentBlob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(currentBlob.size)} byte</p>}
         </section> : <section className="preview-placeholder" aria-label="Pratinjau file"><Icon name="file" /><h2>Pilih file untuk mulai membaca.</h2><p>Folder tetap terbuka saat kamu membaca.<br />Pilih file dari tree untuk melihat isinya.</p><span>Snapshot branch <code>{branch}</code></span></section>}
       </div>
     </section>

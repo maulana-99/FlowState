@@ -3,7 +3,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import RepoBrowser from "../components/RepoBrowser";
 import Icon from "../components/Icon";
-import RepositoryFolder from "../components/RepositoryFolder";
 import { AuthEmblem, MotionButton, MotionForm, MotionSection, MotionSelection, RepositoryTile } from "../components/MotionEffects";
 import { request } from "./request";
 import { submitAccount as submitAccountRequest } from "./account-submission";
@@ -33,7 +32,7 @@ export default function Home() {
   const [workspaceView, setWorkspaceView] = useState<"repositories" | "access">("repositories");
   const [showRepositoryForm, setShowRepositoryForm] = useState(false);
   const [repositoryFilter, setRepositoryFilter] = useState("");
-  const [repositoryLayout, setRepositoryLayout] = useState<"grid" | "list">("grid");
+  const [repositoryLayout, setRepositoryLayout] = useState<"grid" | "list">("list");
   const filteredRepositories = repositories.filter(repo => `${repo.owner}/${repo.name}`.toLowerCase().includes(repositoryFilter.toLowerCase()));
   const workAreaRef = useRef<HTMLDivElement>(null);
   const repoToggleRef = useRef<HTMLButtonElement>(null);
@@ -183,7 +182,7 @@ export default function Home() {
       {!user ? <section className="account-stage" id="workspace-content" tabIndex={-1}>
         {setupRequired === null ? <p className="account-loading" role="status">Memeriksa status akun…</p> : <>
           <MotionSection className="account-card" aria-labelledby="account-title">
-            <AuthEmblem><RepositoryFolder /></AuthEmblem>
+            <AuthEmblem><Icon name="repository" /></AuthEmblem>
             <h1 id="account-title">{setupRequired ? "Siapkan akun pemilik" : "Masuk ke FlowState"}</h1>
             <p className="account-description">{setupRequired ? "Buat akun pertama untuk mengamankan FlowState." : "Ruang privat untuk kodemu."}</p>
             <form onSubmit={submitAccount} className="form" aria-busy={busy}>
@@ -202,8 +201,8 @@ export default function Home() {
       </section> : <div className="workspace-layout">
         <aside className="navigation-rail" aria-label="Navigasi utama">
           <nav aria-label="Workspace">
-            <button className={`rail-link${workspaceView === "repositories" ? " active" : ""}`} title="Repositori" aria-label="Repositori" aria-current={workspaceView === "repositories" ? "page" : undefined} onClick={() => navigate("repositories")}><Icon name="repository" />{workspaceView === "repositories" && <MotionSelection />}</button>
-            <button className={`rail-link${workspaceView === "access" ? " active" : ""}`} title="Token CLI" aria-label="Token CLI" aria-current={workspaceView === "access" ? "page" : undefined} onClick={() => navigate("access")}><Icon name="key" />{workspaceView === "access" && <MotionSelection />}</button>
+            <button className={`rail-link${workspaceView === "repositories" ? " active" : ""}`} title="Repositori" aria-label="Repositori" aria-current={workspaceView === "repositories" ? "page" : undefined} onClick={() => navigate("repositories")}><Icon name="repository" /><span className="rail-label">Repo</span>{workspaceView === "repositories" && <MotionSelection />}</button>
+            <button className={`rail-link${workspaceView === "access" ? " active" : ""}`} title="Akses token CLI" aria-label="Akses token CLI" aria-current={workspaceView === "access" ? "page" : undefined} onClick={() => navigate("access")}><Icon name="key" /><span className="rail-label">Akses</span>{workspaceView === "access" && <MotionSelection />}</button>
           </nav>
           <span className="avatar" title={user.username} aria-label={`Pemilik: ${user.username}`}>{user.username.slice(0, 1).toUpperCase()}</span>
         </aside>
@@ -219,21 +218,21 @@ export default function Home() {
           {error && <p className="message error" role="alert">{error}</p>}
           {notice && <p className="message success" role="status">{notice}</p>}
           {selectedRepository ? <RepoBrowser repository={selectedRepository} token={token} onBack={() => setSelectedRepository(null)} /> : workspaceView === "repositories" ? <MotionSection className="repository-home" aria-labelledby="repositories-title">
-            <div className="page-heading"><div><h1 id="repositories-title">Repositori</h1><p>Ruang untuk semua yang kamu bangun.</p></div><MotionButton className="primary-button compact" ref={repoToggleRef} onClick={() => setShowRepositoryForm(value => !value)} aria-expanded={showRepositoryForm} aria-controls="repo-composer" disabled={busy}>{showRepositoryForm ? "Batal" : "Repo baru"}<Icon name={showRepositoryForm ? "close" : "plus"} /></MotionButton></div>
+            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / REPOSITORI</p><h1 id="repositories-title">Repositori</h1><p>Kelola repo privat dan jelajahi kodemu.</p></div><MotionButton className="primary-button compact" ref={repoToggleRef} onClick={() => setShowRepositoryForm(value => !value)} aria-expanded={showRepositoryForm} aria-controls="repo-composer" disabled={busy}>{showRepositoryForm ? "Batal" : "Repo baru"}<Icon name={showRepositoryForm ? "close" : "plus"} /></MotionButton></div>
             {showRepositoryForm && <MotionForm className="repo-composer" id="repo-composer" onSubmit={createRepository}><div><label htmlFor="repo-name">Nama repo baru</label><p>Privat dan hanya dapat diakses olehmu.</p></div><div className="inline-form"><input id="repo-name" value={repoName} onChange={event => setRepoName(event.target.value.toLowerCase())} pattern="[a-z0-9][a-z0-9_-]*" maxLength={63} required placeholder="nama-repo" autoFocus /><MotionButton className="dark-button" disabled={busy}>Buat repo<Icon name="plus" /></MotionButton></div></MotionForm>}
             <div className="mobile-repository-search"><label className="repository-search"><Icon name="repository" /><span className="sr-only">Cari repositori</span><input value={repositoryFilter} onChange={event => setRepositoryFilter(event.target.value)} placeholder="Cari repositori…" type="search" /></label></div>
             <div className="repository-collection">
               <div className="collection-heading"><h2>Repo kamu <span>{filteredRepositories.length}</span></h2><div className="view-switch" aria-label="Tampilan repositori"><button aria-pressed={repositoryLayout === "grid"} onClick={() => setRepositoryLayout("grid")}>Grid</button><button aria-pressed={repositoryLayout === "list"} onClick={() => setRepositoryLayout("list")}>Daftar</button></div></div>
-              {filteredRepositories.length === 0 ? <div className="repository-empty"><Icon name="folder" /><h2>{repositories.length === 0 ? "Ruang untuk ide pertamamu." : "Belum ketemu."}</h2><p>{repositories.length === 0 ? "Buat repo privat, lalu mulai dari terminal." : "Coba nama repositori yang lain."}</p></div> : <div className={`repository-grid${repositoryLayout === "list" ? " as-list" : ""}`}>{filteredRepositories.map(repo => <RepositoryTile key={`${repo.owner}/${repo.name}`} className="repo-row" onClick={() => setSelectedRepository(repo)} aria-label={`Buka repo ${repo.owner}/${repo.name}`}><span className="folder-glyph" aria-hidden="true"><RepositoryFolder /></span><span className="repo-card-name"><strong>{repo.name}</strong><span>{repo.owner}</span></span><span className="repo-card-branch"><Icon name="branch" /><code>{repo.default_branch}</code></span><span className="repo-card-private"><Icon name="shield" /> Privat</span><span className="repo-card-arrow"><Icon name="arrowUpRight" /></span></RepositoryTile>)}</div>}
+              {filteredRepositories.length === 0 ? <div className="repository-empty"><Icon name="folder" /><h2>{repositories.length === 0 ? "Ruang untuk ide pertamamu." : "Belum ketemu."}</h2><p>{repositories.length === 0 ? "Buat repo privat, lalu mulai dari terminal." : "Coba nama repositori yang lain."}</p></div> : <div className={`repository-grid${repositoryLayout === "list" ? " as-list" : ""}`}>{filteredRepositories.map(repo => <RepositoryTile key={`${repo.owner}/${repo.name}`} className="repo-row" onClick={() => setSelectedRepository(repo)} aria-label={`Buka repo ${repo.owner}/${repo.name}`}><span className="folder-glyph" aria-hidden="true"><Icon name="repository" /></span><span className="repo-card-name"><strong>{repo.name}</strong><span>{repo.owner}</span></span><span className="repo-card-branch"><Icon name="branch" /><code>{repo.default_branch}</code></span><span className="repo-card-private"><Icon name="shield" /> Privat</span><span className="repo-card-arrow"><Icon name="arrowUpRight" /></span></RepositoryTile>)}</div>}
             </div>
             <div className="workspace-hint"><Icon name="terminal" /><p>Bangun dari terminal. Jelajahi di sini.</p><button onClick={() => navigate("access")}>Hubungkan CLI <Icon name="arrowUpRight" /></button></div>
           </MotionSection> : <MotionSection className="access-home" aria-labelledby="cli-title">
-            <div className="page-heading"><div><h1 id="cli-title">Token CLI</h1><p>Akses yang kamu pilih. Untuk perangkat yang kamu percaya.</p></div></div>
+            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / AKSES</p><h1 id="cli-title">Token CLI</h1><p>Akses yang kamu pilih. Untuk perangkat yang kamu percaya.</p></div></div>
             <div className="access-layout"><div className="access-explainer"><Icon name="terminal" /><h2>Dari terminal ke workspace-mu.</h2><p>Token CLI terpisah dari sesi browser. Setiap token dibatasi ke repo yang kamu pilih, dengan akses baca dan tulis.</p><ol><li>Buat token untuk perangkatmu.</li><li>Simpan sebagai <code>FORGE_TOKEN</code>.</li><li>Clone repo lewat CLI FlowState.</li></ol><p className="fine-print">Secret hanya ditampilkan saat dibuat. Simpan di password manager atau secret lokal, bukan di dalam repo.</p></div>
               <div className="access-controls"><section className="token-composer" aria-labelledby="token-create-title"><h2 id="token-create-title">Buat token baru</h2><form className="form" onSubmit={createPersonalToken}>
                 <label htmlFor="pat-name">Nama perangkat</label><input id="pat-name" value={patName} onChange={event => setPatName(event.target.value)} maxLength={64} required placeholder="Laptop utama" />
-                <label htmlFor="pat-repo">Repo yang diizinkan</label><select id="pat-repo" value={patRepository} onChange={event => setPatRepository(event.target.value)} required><option value="">Pilih repo</option>{repositories.map(repo => <option key={`${repo.owner}/${repo.name}`} value={`${repo.owner}/${repo.name}`}>{repo.owner}/{repo.name}</option>)}</select>
-                <label htmlFor="pat-expiry">Masa berlaku</label><select id="pat-expiry" value={patLifetime} onChange={event => setPatLifetime(event.target.value)}><option value="7">7 hari</option><option value="30">30 hari</option><option value="90">90 hari</option></select>
+                <label htmlFor="pat-repo">Repo yang diizinkan</label><span className="select-control"><select id="pat-repo" value={patRepository} onChange={event => setPatRepository(event.target.value)} required><option value="">Pilih repo</option>{repositories.map(repo => <option key={`${repo.owner}/${repo.name}`} value={`${repo.owner}/${repo.name}`}>{repo.owner}/{repo.name}</option>)}</select></span>
+                <label htmlFor="pat-expiry">Masa berlaku</label><span className="select-control"><select id="pat-expiry" value={patLifetime} onChange={event => setPatLifetime(event.target.value)}><option value="7">7 hari</option><option value="30">30 hari</option><option value="90">90 hari</option></select></span>
                 <MotionButton className="primary-button" disabled={busy || repositories.length === 0}>Buat token CLI<Icon name="plus" /></MotionButton>
               </form>{repositories.length === 0 && <p className="fine-print">Buat repo dulu untuk menerbitkan token CLI.</p>}</section>
               {newPat && <div className="new-token" role="status"><strong>Salin secret ini sekarang</strong><p>FlowState hanya menampilkannya saat dibuat.</p><code>{newPat}</code><button onClick={copyNewPat}>Salin lalu sembunyikan</button></div>}
