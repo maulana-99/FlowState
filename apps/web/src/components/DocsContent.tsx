@@ -1,0 +1,170 @@
+import Icon from "./Icon";
+
+// Static user guide. Keep in sync with crates/cli/src/main.rs, crates/server/src/main.rs and README limits.
+const sections = [
+  ["docs-pengantar", "Pengantar"],
+  ["docs-mulai", "Mulai cepat"],
+  ["docs-token", "Token CLI dan sesi"],
+  ["docs-cli", "Perintah CLI"],
+  ["docs-branch", "Branch dan sinkronisasi"],
+  ["docs-pemulihan", "Checkout terputus"],
+  ["docs-web", "Fitur web"],
+  ["docs-batas", "Batas dan akses"],
+  ["docs-masalah", "Pemecahan masalah"],
+] as const;
+
+const commands: [string, string][] = [
+  ["flow clone OWNER/REPO FOLDER", "Mengambil branch main dari server ke folder baru."],
+  ["flow status", "Menampilkan branch aktif serta file staged, diubah dan dihapus. File baru yang belum di-add tidak ditampilkan."],
+  ["flow add PATH [PATH ...]", "Menandai file untuk commit berikutnya. Add pada file terlacak yang sudah dihapus menandai penghapusannya."],
+  ["flow commit -m \"pesan\"", "Membuat commit dari perubahan staged. Pada repo hasil clone, commit menghubungi server untuk identitas penulis."],
+  ["flow log", "Menampilkan riwayat commit mengikuti parent pertama."],
+  ["flow branch", "Menampilkan daftar branch lokal; tanda * menunjukkan branch aktif."],
+  ["flow branch NAMA", "Membuat branch lokal baru dari commit saat ini tanpa berpindah."],
+  ["flow switch NAMA", "Berpindah ke branch lokal yang sudah ada."],
+  ["flow push", "Mengirim branch aktif ke server. Branch yang belum ada di server akan dibuat; push pertamanya mengirim seluruh riwayat branch."],
+  ["flow pull", "Mengambil commit baru branch aktif dari server. Hanya berhasil jika lokal tidak punya commit yang belum di-push."],
+  ["flow recover", "Melanjutkan checkout yang terputus hingga selesai."],
+  ["flow init", "Membuat workspace lokal yang tidak terhubung ke server."],
+];
+
+function Command({ children, label }: { children: string; label: string }) {
+  return <pre className="docs-code" tabIndex={0} role="region" aria-label={label}><code>{children}</code></pre>;
+}
+
+type Props = { headingId?: string; eyebrow?: string };
+
+export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUMENTASI" }: Props) {
+  return <div className="docs-layout">
+    <nav className="docs-toc" aria-label="Daftar isi dokumentasi">
+      <p>Daftar isi</p>
+      <ol>{sections.map(([id, title]) => <li key={id}><a href={`#${id}`}>{title}</a></li>)}</ol>
+    </nav>
+    <article className="docs-article" aria-labelledby={headingId}>
+      <header className="page-heading docs-heading"><div><p className="page-eyebrow">{eyebrow}</p><h1 id={headingId}>Dokumentasi FlowState</h1><p>Panduan memakai web dan CLI <code>flow</code> untuk repo privat.</p></div></header>
+
+      <section id="docs-pengantar" aria-labelledby="docs-pengantar-title">
+        <h2 id="docs-pengantar-title">Pengantar</h2>
+        <p>FlowState adalah code forge self-hosted dengan sistem versi khusus bernama <code>forge-v1</code>. Sistem ini <strong>bukan Git</strong>: perintah <code>git clone</code>, <code>git push</code> dan hook Git tidak dapat dipakai.</p>
+        <p>Gunakan web untuk membuat repo, mengelola token CLI dan membaca file. Gunakan CLI <code>flow</code> untuk pekerjaan harian: clone, commit, push dan pull.</p>
+      </section>
+
+      <section id="docs-mulai" aria-labelledby="docs-mulai-title">
+        <h2 id="docs-mulai-title">Mulai cepat</h2>
+        <ol className="docs-steps">
+          <li><strong>Buat repo.</strong> Buka <em>Repo → Repo baru</em>. Nama memakai huruf kecil, angka, <code>-</code> atau <code>_</code>, diawali huruf/angka, maksimal 63 karakter.</li>
+          <li><strong>Buat token CLI.</strong> Buka <em>Akses</em>, isi nama perangkat, pilih repo dan masa berlaku. Salin secret saat itu juga karena hanya ditampilkan sekali.</li>
+          <li><strong>Atur server dan token di terminal.</strong> Masukkan token lewat input tersembunyi agar tidak tersimpan di riwayat shell. Ganti alamat server dengan alamat dari pengelola. Variabel hanya berlaku di jendela terminal tersebut.
+            <p className="docs-label">PowerShell (Windows PowerShell 5.1 atau 7)</p>
+            <Command label="Contoh PowerShell">{"$env:FORGE_SERVER = \"https://alamat-flowstate-anda\"\n$secret = Read-Host \"Token FlowState\" -AsSecureString\n$env:FORGE_TOKEN = [Net.NetworkCredential]::new(\"\", $secret).Password\nRemove-Variable secret"}</Command>
+            <p className="docs-label">Bash</p>
+            <Command label="Contoh Bash">{"export FORGE_SERVER=\"https://alamat-flowstate-anda\"\nread -rsp \"Token FlowState: \" FORGE_TOKEN && export FORGE_TOKEN"}</Command>
+          </li>
+          <li><strong>Clone, ubah dan kirim.</strong>
+            <Command label="Contoh clone, commit dan push">{"flow clone OWNER/REPO REPO\ncd REPO\nflow add README.md\nflow commit -m \"Tambah README\"\nflow push"}</Command>
+          </li>
+        </ol>
+        <p className="docs-note">Di luar komputer lokal, server harus memakai HTTPS. CLI menolak HTTP selain alamat loopback.</p>
+      </section>
+
+      <section id="docs-token" aria-labelledby="docs-token-title">
+        <h2 id="docs-token-title">Token CLI dan sesi</h2>
+        <ul>
+          <li>Token CLI hanya berlaku untuk repo yang dipilih saat membuatnya, dengan akses baca dan tulis.</li>
+          <li>Masa berlaku yang tersedia di web: 7, 30 atau 90 hari. Token kedaluwarsa harus diganti dengan token baru.</li>
+          <li>Simpan token di password manager atau secret lokal. Jangan menaruhnya di repo, file workspace, screenshot atau log.</li>
+          <li>Token yang tidak dipakai atau mungkin bocor harus dicabut di halaman <em>Akses</em>.</li>
+          <li>CLI membaca token hanya dari <code>FORGE_TOKEN</code>. Belum ada perintah <code>flow login</code> atau penyimpanan credential global.</li>
+          <li>Login web berlaku maksimal 12 jam dan hanya disimpan di tab yang terbuka. Refresh atau menutup tab berarti login ulang.</li>
+        </ul>
+      </section>
+
+      <section id="docs-cli" aria-labelledby="docs-cli-title">
+        <h2 id="docs-cli-title">Perintah CLI</h2>
+        <div className="docs-table-wrap" tabIndex={0} role="region" aria-label="Tabel perintah CLI">
+          <table className="docs-table">
+            <thead><tr><th scope="col">Perintah</th><th scope="col">Fungsi</th></tr></thead>
+            <tbody>{commands.map(([command, description]) => <tr key={command}><th scope="row"><code>{command}</code></th><td>{description}</td></tr>)}</tbody>
+          </table>
+        </div>
+        <p>Alamat server bisa dipilih dengan <code>--server</code> atau <code>FORGE_SERVER</code>. Tanpa keduanya, CLI memakai <code>http://127.0.0.1:8080</code>.</p>
+      </section>
+
+      <section id="docs-branch" aria-labelledby="docs-branch-title">
+        <h2 id="docs-branch-title">Branch dan sinkronisasi</h2>
+        <p>Membuat branch dan berpindah ke sana dilakukan dalam dua langkah; belum ada <code>switch -c</code>.</p>
+        <Command label="Contoh membuat dan push branch">{"flow branch fitur-login\nflow switch fitur-login\nflow push"}</Command>
+        <ul>
+          <li><code>flow clone</code> hanya mengambil branch <code>main</code>. Branch lain dari server hanya bisa diambil dengan membuat branch lokal bernama sama lalu <code>flow pull</code>, jika riwayatnya melanjutkan branch lokal tersebut.</li>
+          <li><code>flow pull</code> hanya berhasil jika lokal tidak punya commit yang belum di-push serta tidak ada file staged, file yang diubah atau konflik di folder kerja. Jika riwayat berbeda, muncul <code>pull would overwrite divergent local history</code>. Pull pada branch yang belum ada di server menghasilkan <code>resource not found</code>.</li>
+          <li>Jika push ditolak dengan <code>branch changed; fetch and retry</code>, branch di server sudah berisi commit yang tidak ada di lokal. Jika Anda belum membuat commit baru, jalankan <code>flow pull</code>. Jika sudah, CLI belum bisa menggabungkan kedua riwayat; simpan pekerjaan Anda ke branch baru dengan <code>flow branch</code>, <code>flow switch</code> dan <code>flow push</code>, lalu hubungi pengelola.</li>
+        </ul>
+        <div className="docs-callout" role="note"><strong>Batas riwayat sementara:</strong> setiap push memeriksa seluruh riwayat branch. Push gagal (misalnya <code>transfer exceeds the server limit</code> atau <code>push lookup limit exceeded</code>) jika riwayat branch berisi lebih dari 1.000 objek: commit, struktur folder dan isi file unik, kira-kira beberapa ratus commit. Transfer bertahap untuk riwayat panjang belum tersedia.</div>
+        <div className="docs-callout" role="note"><strong>Terbatas:</strong> perintah <code>flow pr create</code>, <code>flow pr list</code>, <code>flow pr show</code> dan <code>flow pr merge</code> tersedia, tetapi belum ada review atau approval, dan penyelesaian konflik belum didukung.</div>
+      </section>
+
+      <section id="docs-pemulihan" aria-labelledby="docs-pemulihan-title">
+        <h2 id="docs-pemulihan-title">Checkout terputus</h2>
+        <p>Jika <code>switch</code>, <code>pull</code> atau <code>clone</code> terhenti di tengah, misalnya karena proses dimatikan atau disk penuh, perintah biasa akan menolak berjalan dan meminta pemulihan.</p>
+        <Command label="Perintah pemulihan">flow recover</Command>
+        <ul>
+          <li>Recover melanjutkan checkout ke tujuan awal; tidak ada rollback otomatis.</li>
+          <li>Jangan menghapus <code>.forge/checkout.json</code> atau <code>.forge/workspace.lock</code>, dan jangan meng-clone ulang di atas folder yang sama.</li>
+          <li>Jangan memakai binary <code>flow</code> versi lama sebelum pemulihan selesai.</li>
+          <li>Jika recover menolak dengan <code>checkout conflict</code>, ada file yang isinya tidak terduga. Salin perubahan Anda ke luar workspace sebagai cadangan, lalu selidiki bersama pengelola sebelum mencoba lagi.</li>
+        </ul>
+      </section>
+
+      <section id="docs-web" aria-labelledby="docs-web-title">
+        <h2 id="docs-web-title">Fitur web</h2>
+        <ul>
+          <li>Pilih repo, lalu branch, untuk menjelajah folder dan membaca file teks dengan pewarnaan sintaks.</li>
+          <li><em>Salin isi</em> dan <em>Unduh raw pratinjau</em> tersedia untuk file teks yang dapat dipratinjau.</li>
+          <li><em>Clone repo</em> menyalin perintah <code>flow clone</code> untuk repo yang sedang dibuka.</li>
+          <li>Unduh ZIP repo serta unduh file biner atau file besar belum tersedia.</li>
+        </ul>
+      </section>
+
+      <section id="docs-batas" aria-labelledby="docs-batas-title">
+        <h2 id="docs-batas-title">Batas dan akses</h2>
+        <div className="docs-table-wrap" tabIndex={0} role="region" aria-label="Tabel batas">
+          <table className="docs-table">
+            <thead><tr><th scope="col">Batas</th><th scope="col">Nilai</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Ukuran satu file</th><td>10 MiB</td></tr>
+              <tr><th scope="row">Pratinjau teks di web</th><td>1 MiB</td></tr>
+              <tr><th scope="row">Data yang dikirim dalam satu push atau pull</th><td>15 MiB terenkode (sekitar 11 MiB isi file). Push pertama, clone dan pull pertama sebuah branch mengirim seluruh riwayatnya.</td></tr>
+              <tr><th scope="row">Riwayat satu branch</th><td>Paling banyak 1.000 objek: commit, struktur folder dan isi file unik</td></tr>
+              <tr><th scope="row">Seluruh isi repo dalam satu commit</th><td>100 MiB</td></tr>
+              <tr><th scope="row">Masa berlaku login web</th><td>12 jam</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>Semua repo bersifat privat dan hanya dapat diakses pemiliknya. Berbagi repo dengan anggota lain belum tersedia.</li>
+          <li>Repo yang tidak ada dan repo yang tidak boleh diakses sama-sama menghasilkan <code>resource not found</code>.</li>
+          <li>Symlink dan reparse point tidak didukung di workspace.</li>
+        </ul>
+      </section>
+
+      <section id="docs-masalah" aria-labelledby="docs-masalah-title">
+        <h2 id="docs-masalah-title">Pemecahan masalah</h2>
+        <dl className="docs-faq">
+          <dt><code>set FORGE_TOKEN for the selected server</code></dt>
+          <dd>Token belum diatur di terminal ini. Ulangi langkah pengaturan token pada Mulai cepat.</dd>
+          <dt><code>resource not found</code> atau <code>valid credentials required</code></dt>
+          <dd>Periksa nama <code>OWNER/REPO</code>, pastikan token mencakup repo tersebut dan belum kedaluwarsa atau dicabut.</dd>
+          <dt><code>no staged changes</code></dt>
+          <dd>Jalankan <code>flow add</code> untuk file yang ingin di-commit terlebih dahulu.</dd>
+          <dt><code>transfer exceeds the server limit</code>, <code>push exceeds transfer limit</code>, <code>push lookup limit exceeded</code> atau <code>snapshot lookup limit exceeded</code></dt>
+          <dd>Riwayat, isi repo atau data satu push melewati batas di bagian Batas dan akses. Jika penyebabnya ukuran data satu push pada branch yang sudah ada di server, push perubahan dalam beberapa commit terpisah. Untuk batas jumlah objek riwayat, memecah commit tidak membantu; hubungi pengelola dan sementara gunakan repo yang lebih kecil.</dd>
+          <dt>Perintah meminta <code>flow recover</code></dt>
+          <dd>Checkout sebelumnya terputus. Lihat bagian Checkout terputus.</dd>
+          <dt>Web kembali ke halaman login</dt>
+          <dd>Login hanya disimpan di tab yang terbuka. Setelah refresh atau 12 jam, masuk kembali.</dd>
+        </dl>
+        <p className="docs-note docs-note-icon"><Icon name="shield" /><span>Butuh akun, alamat server atau akses repo? Hubungi pengelola FlowState tim Anda.</span></p>
+      </section>
+    </article>
+  </div>;
+}
