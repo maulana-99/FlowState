@@ -18,6 +18,9 @@ use std::{collections::{BTreeMap, BTreeSet}, net::SocketAddr, sync::Arc};
 use tokio::sync::Semaphore;
 use subtle::ConstantTimeEq;
 
+mod account_invites;
+#[cfg(test)]
+mod invite_tests;
 #[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
@@ -161,7 +164,13 @@ fn bootstrap_config(value: std::result::Result<String, std::env::VarError>)
 async fn prepare_app(db: PgPool, bootstrap_hash: Option<[u8; 32]>)
     -> std::result::Result<App, &'static str> {
     let app = App { db, bootstrap_hash, password_jobs: Arc::new(Semaphore::new(4)) };
-    if setup_required(&app).await.map_err(|_| "setup state check failed")? && app.bootstrap_hash.is_none() {
+    let (has_accounts, has_admin): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM accounts), EXISTS(SELECT 1 FROM accounts WHERE is_installation_admin)"
+    ).fetch_one(&app.db).await.map_err(|_| "setup state check failed")?;
+    if has_accounts && !has_admin {
+        return Err("installation administrator missing; verify the database and restore from a reviewed backup");
+    }
+    if !has_accounts && app.bootstrap_hash.is_none() {
         return Err("FORGE_BOOTSTRAP_SECRET is required for initial setup");
     }
     Ok(app)
@@ -186,21 +195,24 @@ async fn setup(State(app): State<App>, headers: HeaderMap, Json(body): Json<Cred
     if !setup_required(&app).await? { return Err(CONFLICT); }
     authorize_bootstrap(&app, &headers)?;
     if !slug(&body.username) || !(12..=256).contains(&body.password.len()) { return Err(BAD); }
-    let permit = app.password_jobs.clone().try_acquire_owned().map_err(|_| busy())?;
-    let hash = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        Argon2::default().hash_password(body.password.as_bytes(), &SaltString::generate(&mut OsRng))
-            .map(|hash| hash.to_string()).map_err(|_| INTERNAL)
-    }).await.map_err(|_| INTERNAL)??;
+    let hash = hash_new_password(&app, body.password).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM accounts)").fetch_one(&mut *tx).await? {
         return Err(CONFLICT);
     }
-    sqlx::query("INSERT INTO accounts(username,password_hash,id) VALUES($1,$2,$3)")
+    sqlx::query("INSERT INTO accounts(username,password_hash,id,is_installation_admin) VALUES($1,$2,$3,true)")
         .bind(&body.username).bind(hash).bind(&secret()[..32]).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({"username":body.username}))))
+}
+async fn hash_new_password(app: &App, password: String) -> Result<String> {
+    let permit = app.password_jobs.clone().try_acquire_owned().map_err(|_| busy())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default().hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map(|hash| hash.to_string()).map_err(|_| INTERNAL)
+    }).await.map_err(|_| INTERNAL)?
 }
 fn busy() -> ApiError {
     ApiError(StatusCode::TOO_MANY_REQUESTS, "busy", "retry shortly")
@@ -423,7 +435,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn app_router(app: App) -> Router {
+    let invites = Router::new()
+        .route("/api/v1/account-invites",get(account_invites::list).post(account_invites::create))
+        .route("/api/v1/account-invites/{invite_id}",axum::routing::delete(account_invites::revoke))
+        .route("/api/v1/account-invites/redeem",post(account_invites::redeem))
+        .layer(DefaultBodyLimit::max(4096))
+        .layer(axum::middleware::map_response(setup_no_store));
     Router::new()
+        .merge(invites)
         .route("/api/v1/setup/status",get(setup_status))
         .route("/api/v1/setup",post(setup).layer(axum::middleware::map_response(setup_no_store)))
         .route("/api/v1/tokens",get(list_tokens).post(create_token))
@@ -704,10 +723,11 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
 
 
 async fn me(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
-    let username = grant(&app, &headers).await?.username;
-    let id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
+    let Grant { username, pat } = grant(&app, &headers).await?;
+    let (id, is_admin): (String, bool) = sqlx::query_as("SELECT id,is_installation_admin FROM accounts WHERE username=$1")
         .bind(&username).fetch_one(&app.db).await?;
-    Ok(Json(json!({"user":{"id":id,"username":username,"display_name":username}})))
+    Ok(([("cache-control","no-store")], Json(json!({"user":{"id":id,"username":username,"display_name":username},
+        "can_manage_account_invites":pat.is_none() && is_admin}))))
 }
 
 async fn show_pr(State(app):State<App>, headers:HeaderMap, Path((owner,name,number)):Path<(String,String,i64)>)->Result<impl IntoResponse> {

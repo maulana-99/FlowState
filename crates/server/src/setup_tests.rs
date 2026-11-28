@@ -17,6 +17,15 @@ pub(super) struct Cluster {
 }
 impl Cluster {
     pub(super) async fn new() -> (Self, PgPool) {
+        let (cluster, db) = Self::unmigrated().await;
+        sqlx::migrate!()
+            .run(&db)
+            .await
+            .expect("migrate disposable PostgreSQL");
+        (cluster, db)
+    }
+
+    pub(super) async fn unmigrated() -> (Self, PgPool) {
         let root = std::env::temp_dir().join(format!("flowstate-setup-test-{}", secret()));
         std::fs::create_dir(&root).expect("create disposable cluster directory");
         let cluster = Self { root };
@@ -38,18 +47,24 @@ impl Cluster {
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
         // Explicit null stdio avoids inherited pipe handles keeping output() alive on Windows.
+        let log = cluster.root.join("postgres.log");
+        let options = if cfg!(windows) {
+            format!("-h 127.0.0.1 -p {port}")
+        } else {
+            format!("-h 127.0.0.1 -p {port} -c unix_socket_directories=''")
+        };
         let status = Command::new("pg_ctl")
             .arg("-D")
             .arg(cluster.root.join("data"))
             .arg("-l")
-            .arg(cluster.root.join("postgres.log"))
-            .args(["-o", &format!("-h 127.0.0.1 -p {port}"), "-w", "start"])
+            .arg(&log)
+            .args(["-o", &options, "-w", "start"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .expect("pg_ctl must be on PATH");
-        assert!(status.success(), "disposable PostgreSQL start failed");
+        assert!(status.success(), "disposable PostgreSQL start failed: {}", std::fs::read_to_string(&log).unwrap_or_default());
         let db = PgPoolOptions::new()
             .max_connections(10)
             .connect(&format!(
@@ -57,10 +72,6 @@ impl Cluster {
             ))
             .await
             .expect("connect disposable PostgreSQL");
-        sqlx::migrate!()
-            .run(&db)
-            .await
-            .expect("migrate disposable PostgreSQL");
         (cluster, db)
     }
 }

@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import RepoBrowser from "../components/RepoBrowser";
+import AccountInvites from "../components/AccountInvites";
+import InviteRegistration from "../components/InviteRegistration";
 import DocsContent from "../components/DocsContent";
 import Icon from "../components/Icon";
 import { AuthEmblem, MotionButton, MotionForm, MotionSection, MotionSelection, RepositoryTile } from "../components/MotionEffects";
@@ -21,6 +23,8 @@ export default function Home() {
   const [selectedRepository, setSelectedRepository] = useState<Repository | null>(null);
   const [personalTokens, setPersonalTokens] = useState<PersonalToken[]>([]);
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
+  const [showInviteRegistration, setShowInviteRegistration] = useState(false);
+  const [canManageInvites, setCanManageInvites] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [bootstrapSecret, setBootstrapSecret] = useState("");
@@ -58,23 +62,27 @@ export default function Home() {
       });
   }, []);
 
-  async function loadAccount(currentToken: string) {
-    const [account, repoList, tokens] = await Promise.all([
-      request<{ user: User }>("/api/v1/me", currentToken),
-      request<{ items: Repository[] }>("/api/v1/repos", currentToken),
-      request<{ items: PersonalToken[] }>("/api/v1/tokens", currentToken),
-    ]);
-    setUser(account.user);
-    setRepositories(repoList.items);
-    setPersonalTokens(tokens.items);
-  }
-
   useEffect(() => {
     if (!token) return;
-    loadAccount(token).catch(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    Promise.all([
+      request<{ user: User; can_manage_account_invites?: boolean }>("/api/v1/me", token, options),
+      request<{ items: Repository[] }>("/api/v1/repos", token, options),
+      request<{ items: PersonalToken[] }>("/api/v1/tokens", token, options),
+    ]).then(([account, repoList, tokens]) => {
+      if (controller.signal.aborted) return;
+      setUser(account.user);
+      setCanManageInvites(account.can_manage_account_invites === true);
+      setRepositories(repoList.items);
+      setPersonalTokens(tokens.items);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
       setToken("");
       setUser(null);
+      setCanManageInvites(false);
     });
+    return () => controller.abort();
   }, [token]);
 
   async function submitAccount(event: FormEvent<HTMLFormElement>) {
@@ -114,6 +122,7 @@ export default function Home() {
     } finally {
       setToken("");
       setUser(null);
+      setCanManageInvites(false);
       setRepositories([]);
       setSelectedRepository(null);
       setPersonalTokens([]);
@@ -186,7 +195,15 @@ export default function Home() {
         {setupRequired === null ? <p className="account-loading" role="status">Memeriksa status akun…</p> : <>
           <MotionSection className="account-card" aria-labelledby="account-title">
             <AuthEmblem><FlowStateMark /></AuthEmblem>
-            <h1 id="account-title">{setupRequired ? "Siapkan akun pemilik" : "Masuk ke FlowState"}</h1>
+            <h1 id="account-title">{setupRequired ? "Siapkan akun pemilik" : showInviteRegistration ? "Daftar dengan undangan" : "Masuk ke FlowState"}</h1>
+            {!setupRequired && showInviteRegistration ? <InviteRegistration
+              onBack={() => setShowInviteRegistration(false)}
+              onCreated={createdUsername => {
+                setUsername(createdUsername);
+                setShowInviteRegistration(false);
+                setNotice("Akun dibuat. Masuk dengan kata sandi yang baru.");
+              }}
+            /> : <>
             <p className="account-description">{setupRequired ? "Buat akun pertama untuk mengamankan FlowState." : "Ruang privat untuk kodemu."}</p>
             <form onSubmit={submitAccount} className="form" aria-busy={busy}>
               <label htmlFor="username">Username</label>
@@ -198,7 +215,11 @@ export default function Home() {
               {notice && <p className="message success" role="status">{notice}</p>}
               <MotionButton className="primary-button" type="submit" aria-label={setupRequired ? "Buat akun pemilik" : "Masuk ke FlowState"} disabled={busy}>{busy ? "Memproses…" : setupRequired ? "Buat akun pemilik" : "Masuk"}<Icon name="arrowRight" /></MotionButton>
             </form>
-            <p className="account-footnote"><Icon name="shield" />{setupRequired ? "Pendaftaran ditutup setelah akun pertama dibuat." : "Sesi hanya disimpan di halaman ini."}</p>
+            <p className="account-footnote"><Icon name="shield" />{setupRequired ? "Pendaftaran publik ditutup setelah setup." : "Sesi hanya disimpan di halaman ini."}</p>
+            {!setupRequired && <button type="button" className="text-button" disabled={busy} onClick={() => {
+              setError(""); setNotice(""); setPassword(""); setShowInviteRegistration(true);
+            }}>Daftar dengan undangan</button>}
+            </>}
             <p className="account-docs-link"><a href="/docs">Baca dokumentasi</a></p>
           </MotionSection>
         </>}
@@ -243,6 +264,7 @@ export default function Home() {
               {newPat && <div className="new-token" role="status"><strong>Salin secret ini sekarang</strong><p>FlowState hanya menampilkannya saat dibuat.</p><code>{newPat}</code><button onClick={copyNewPat}>Salin lalu sembunyikan</button></div>}
               <section className="token-inventory" aria-labelledby="tokens-title"><h2 id="tokens-title">Token aktif <span>{personalTokens.length}</span></h2>{personalTokens.length === 0 ? <p className="token-empty">Belum ada token. Perangkatmu belum memiliki akses CLI.</p> : personalTokens.map(item => <article className="token-row" key={item.token_id}><div><strong>{item.name}</strong><p>{item.repositories.join(", ")} · kedaluwarsa {new Date(item.expires_at).toLocaleDateString("id-ID")}</p></div><button className="revoke-button" disabled={busy} onClick={() => revokePersonalToken(item.token_id)}>Cabut</button></article>)}</section></div>
             </div>
+            {canManageInvites && <AccountInvites token={token} />}
           </MotionSection>}
         </div>
       </div>}

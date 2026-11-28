@@ -203,6 +203,8 @@ code { font-family: var(--mono); }
 .access-controls { min-width: 0; }
 .token-composer { padding-bottom: 25px; border-bottom: 1px solid var(--line); }
 .token-composer h2 { font-size: 16px; margin-bottom: 23px; }
+.account-invites { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
+.invite-list { margin: 16px 0 0; padding: 0; list-style: none; }
 .new-token { background: #22342b; border: 1px solid #466651; border-radius: 8px; padding: 16px; margin-top: 23px; }
 .new-token strong { font-size: 12px; color: var(--positive); }
 .new-token p { color: var(--ink-soft); font-size: 11px; margin: 7px 0; }
