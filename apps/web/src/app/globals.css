@@ -219,7 +219,7 @@ code { font-family: var(--mono); }
 .revoke-button { border: 0; background: transparent; color: var(--negative); padding: 9px 0 9px 9px; font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
 
 /* Open repository replaces the library with a real file/preview workbench. */
-.has-open-repository .workspace-layout { grid-template-columns: 64px minmax(0,1fr); }
+.has-open-repository .workspace-layout, .is-wide-canvas .workspace-layout { grid-template-columns: 64px minmax(0,1fr); }
 .has-open-repository .work-area { padding: 25px 28px 28px; }
 .repo-browser { display: flex; flex-direction: column; gap: 23px; min-height: calc(100dvh - 120px); }
 .repo-browser-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -315,12 +315,50 @@ code { font-family: var(--mono); }
 @media (forced-colors: active) { .file-content [class^="syntax-"] { color: CanvasText; } }
 .file-size { border-top: 1px solid var(--line); padding: 9px 18px; margin: auto 0 0; color: var(--muted); font: 9px var(--mono); }
 
+/* Documentation: shared by the in-workspace view and the public /docs route. */
+.account-docs-link { margin: 12px 0 0; text-align: center; font-size: 12px; }
+.account-docs-link a { color: var(--accent); }
+.docs-standalone-body { flex: 1; }
+.docs-layout { display: grid; grid-template-columns: 200px minmax(0,1fr); gap: 40px; align-items: start; max-width: 1080px; }
+.docs-toc { position: sticky; top: 24px; padding: 4px 0; border-right: 1px solid var(--line); }
+.docs-toc p { margin: 0 0 10px; color: var(--muted); font: 10px/1.6 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.docs-toc ol { list-style: none; margin: 0; padding: 0 12px 0 0; display: grid; gap: 2px; }
+.docs-toc a { display: block; padding: 6px 10px; border-radius: 4px; color: var(--ink-soft); font-size: 13px; text-decoration: none; }
+.docs-toc a:hover { background: #ffffff08; color: var(--ink); }
+.docs-article { min-width: 0; max-width: 760px; color: var(--ink-soft); font-size: 14px; line-height: 1.75; }
+.docs-article section { scroll-margin-top: 24px; padding: 28px 0; border-bottom: 1px solid var(--line); }
+.docs-article section:last-child { border-bottom: 0; }
+.docs-article h2 { color: var(--ink); font-size: 19px; margin-bottom: 14px; }
+.docs-article p, .docs-article ul, .docs-article ol { margin: 0 0 14px; }
+.docs-article ul, .docs-article ol { padding-left: 20px; }
+.docs-article li + li { margin-top: 6px; }
+.docs-article strong { color: var(--ink); font-weight: 600; }
+.docs-article code { color: #e3d4ff; font-size: .9em; overflow-wrap: anywhere; }
+.docs-heading { margin-bottom: 0; }
+.docs-steps > li { padding-left: 4px; }
+.docs-article .docs-label { margin: 12px 0 6px; color: var(--muted); font: 11px var(--mono); }
+.docs-code { margin: 8px 0 14px; padding: 14px 16px; overflow-x: auto; background: #0e0f13; border: 1px solid var(--line); border-radius: 5px; color: #d9dbe5; font: 12.5px/1.8 var(--mono); white-space: pre; }
+.docs-code code { color: inherit; overflow-wrap: normal; }
+.docs-code:focus-visible, .docs-table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.docs-note { color: var(--muted); font-size: 13px; }
+.docs-note-icon { display: flex; align-items: flex-start; gap: 8px; }
+.docs-note-icon svg { width: 15px; height: 15px; margin-top: 3px; }
+.docs-callout { margin: 16px 0 0; padding: 12px 16px; border: 1px solid #a879ff40; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--selected); font-size: 13px; }
+.docs-table-wrap { margin: 0 0 14px; overflow-x: auto; border: 1px solid var(--line); border-radius: 5px; }
+.docs-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.docs-table th, .docs-table td { padding: 10px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.docs-table tr:last-child > * { border-bottom: 0; }
+.docs-table thead th { color: var(--muted); font: 11px var(--mono); background: var(--surface); }
+.docs-table tbody th { color: var(--ink); font-weight: 500; white-space: nowrap; }
+.docs-faq dt { color: var(--ink); font-weight: 500; margin-top: 14px; }
+.docs-faq dd { margin: 4px 0 0; }
+
 /* Spatial animation is owned by Motion for React, not competing CSS keyframes. */
 .repository-folder { overflow: visible; }
 .folder-front, .folder-sheet { transform-box: fill-box; transform-origin: center bottom; }
 .folder-sheet { opacity: 0; }
 
-@media (max-width: 1100px) { .workspace-layout { grid-template-columns: 56px 202px minmax(0,1fr); } .rail-link { width: 44px; } .work-area { padding: 26px 24px; } .access-layout { gap: 25px; grid-template-columns: minmax(0,1fr); } .access-explainer { max-width: none; } .access-explainer h2 br { display: none; } .has-open-repository .workspace-layout { grid-template-columns: 56px minmax(0,1fr); } .repo-composer { grid-template-columns: minmax(0,1fr); gap: 16px; } }
+@media (max-width: 1100px) { .workspace-layout { grid-template-columns: 56px 202px minmax(0,1fr); } .rail-link { width: 44px; } .work-area { padding: 26px 24px; } .access-layout { gap: 25px; grid-template-columns: minmax(0,1fr); } .access-explainer { max-width: none; } .access-explainer h2 br { display: none; } .has-open-repository .workspace-layout, .is-wide-canvas .workspace-layout { grid-template-columns: 56px minmax(0,1fr); } .repo-composer { grid-template-columns: minmax(0,1fr); gap: 16px; } }
 @media (max-width: 760px) {
   .app-header { min-height: 58px; padding-inline: 15px; gap: 12px; }
   .header-context { display: none; }
@@ -347,8 +385,12 @@ code { font-family: var(--mono); }
   .access-explainer { padding-bottom: 20px; border-bottom: 1px solid var(--line); }
   .access-explainer > svg { display: none; }
   .access-explainer h2 { font-size: 19px; }
-  .has-open-repository .workspace-layout { grid-template-columns: 48px minmax(0,1fr); }
+  .has-open-repository .workspace-layout, .is-wide-canvas .workspace-layout { grid-template-columns: 48px minmax(0,1fr); }
   .has-open-repository .work-area { padding: 21px 15px; }
+  .docs-layout { grid-template-columns: minmax(0,1fr); gap: 20px; }
+  .docs-toc { position: static; border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+  .docs-toc ol { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 0; }
+  .docs-table tbody th { white-space: normal; }
   .repo-browser { min-height: 0; }
   .browser-title-row { align-items: flex-start; flex-direction: column; gap: 16px; }
   .browser-title-row h1 { font-size: 24px; }

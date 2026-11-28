@@ -30,6 +30,10 @@ Text previews get editor-style token colors for TS/TSX/JS/JSX, JSON, CSS, HTML/S
 
 File actions copy or download the same UTF-8 text as the loaded preview, without syntax markup. They are not available for binary, oversized or failed previews. The preview is branch-based, not pinned to the tree's HEAD. The repo header exposes the CLI clone command without origin or credentials; the operator configures those separately. ZIP download is not available.
 
+## Documentation
+
+One static guide (`DocsContent`) is shown two ways: a **Docs** rail destination inside the workspace (in-place view, wide canvas without the repository library, so the in-memory session survives) and a public `/docs` route linked from login. The workspace does not link to `/docs` because leaving the page would drop the session. Content covers only shipped behavior and states current limits (owner-only repos, limited PR commands, no ZIP). Command examples read tokens via hidden input; never put a real token in examples. Keep it in sync with the CLI/server when behavior changes.
+
 ## Preserved contracts
 
 No backend/API/schema/credentials-storage changes. Bearer session and PAT values remain React-memory-only. Setup validation, bootstrap header/clearing/recovery, PAT limits and once-only disclosure stay unchanged. Existing browser/account limitations are not closed by visual redesign. Resource/security/production gates remain separate.
