@@ -53,7 +53,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
         <h2 id="docs-mulai-title">Mulai cepat</h2>
         <ol className="docs-steps">
           <li><strong>Buat repo.</strong> Buka <em>Repo → Repo baru</em>. Nama memakai huruf kecil, angka, <code>-</code> atau <code>_</code>, diawali huruf/angka, maksimal 63 karakter.</li>
-          <li><strong>Buat token CLI.</strong> Buka <em>Akses</em>, isi nama perangkat, pilih repo dan masa berlaku. Salin secret saat itu juga karena hanya ditampilkan sekali.</li>
+          <li><strong>Buat token CLI.</strong> Buka <em>Akses</em>, isi nama perangkat, pilih repo, izin token, dan masa berlaku. Salin secret saat itu juga karena hanya ditampilkan sekali.</li>
           <li><strong>Atur server dan token di terminal.</strong> Masukkan token lewat input tersembunyi agar tidak tersimpan di riwayat shell. Ganti alamat server dengan alamat dari pengelola. Variabel hanya berlaku di jendela terminal tersebut.
             <p className="docs-label">PowerShell (Windows PowerShell 5.1 atau 7)</p>
             <Command label="Contoh PowerShell">{"$env:FORGE_SERVER = \"https://alamat-flowstate-anda\"\n$secret = Read-Host \"Token FlowState\" -AsSecureString\n$env:FORGE_TOKEN = [Net.NetworkCredential]::new(\"\", $secret).Password\nRemove-Variable secret"}</Command>
@@ -70,7 +70,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
       <section id="docs-token" aria-labelledby="docs-token-title">
         <h2 id="docs-token-title">Token CLI dan sesi</h2>
         <ul>
-          <li>Token CLI hanya berlaku untuk repo yang dipilih saat membuatnya, dengan akses baca dan tulis.</li>
+          <li>Token CLI hanya berlaku untuk repo dan izin yang dipilih. Read bisa clone dan pull; Write juga bisa push jika akun masih punya akses tulis.</li>
           <li>Masa berlaku yang tersedia di web: 7, 30 atau 90 hari. Token kedaluwarsa harus diganti dengan token baru.</li>
           <li>Simpan token di password manager atau secret lokal. Jangan menaruhnya di repo, file workspace, screenshot atau log.</li>
           <li>Token yang tidak dipakai atau mungkin bocor harus dicabut di halaman <em>Akses</em>.</li>
@@ -141,7 +141,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
           </table>
         </div>
         <ul>
-          <li>Semua repo bersifat privat dan hanya dapat diakses pemiliknya. Berbagi repo dengan anggota lain belum tersedia.</li>
+          <li>Semua repo bersifat privat. Pemilik bisa mengundang akun internal lewat Kelola kolaborator. Penerima membuka Undangan repo di workspace dan memilih Terima. Write dapat push ke semua branch, termasuk main; proteksi branch belum tersedia.</li>
           <li>Repo yang tidak ada dan repo yang tidak boleh diakses sama-sama menghasilkan <code>resource not found</code>.</li>
           <li>Symlink dan reparse point tidak didukung di workspace.</li>
         </ul>

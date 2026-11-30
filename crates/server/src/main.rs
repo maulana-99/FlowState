@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use subtle::ConstantTimeEq;
 
 mod account_invites;
+mod repo_collaborators;
 #[cfg(test)]
 mod invite_tests;
 #[cfg(test)]
@@ -30,6 +31,7 @@ mod object_tests;
 struct App {
     db: PgPool,
     password_jobs: Arc<Semaphore>,
+    sync_jobs: Arc<Semaphore>,
     bootstrap_hash: Option<[u8; 32]>,
 }
 
@@ -107,15 +109,18 @@ fn token_hash(headers: &HeaderMap) -> Result<(bool, Vec<u8>)> {
     Ok((is_pat, Sha256::digest(token.as_bytes()).to_vec()))
 }
 async fn grant(app: &App, headers: &HeaderMap) -> Result<Grant> {
+    grant_from(&app.db, headers).await
+}
+async fn grant_from<'e>(db: impl sqlx::PgExecutor<'e>, headers: &HeaderMap) -> Result<Grant> {
     let (is_pat, hash) = token_hash(headers)?;
     if is_pat {
         let (username, scopes, repositories) = sqlx::query_as::<_, (String, Vec<String>, Vec<String>)>(
-            "SELECT username,scopes,repositories FROM personal_tokens WHERE hash=$1 AND expires_at > now()"
-        ).bind(hash).fetch_optional(&app.db).await?.ok_or(DENIED)?;
+            "SELECT username,scopes,repositories FROM personal_tokens WHERE hash=$1 AND expires_at > statement_timestamp()"
+        ).bind(hash).fetch_optional(db).await?.ok_or(DENIED)?;
         Ok(Grant { username, pat: Some(PatRestrictions { scopes, repositories }) })
     } else {
-        let username = sqlx::query_scalar("SELECT username FROM credentials WHERE hash=$1 AND expires_at > now()")
-            .bind(hash).fetch_optional(&app.db).await?.ok_or(DENIED)?;
+        let username = sqlx::query_scalar("SELECT username FROM credentials WHERE hash=$1 AND expires_at > statement_timestamp()")
+            .bind(hash).fetch_optional(db).await?.ok_or(DENIED)?;
         Ok(Grant { username, pat: None })
     }
 }
@@ -138,6 +143,8 @@ async fn owns(app: &App, headers: &HeaderMap, owner: &str, name: &str, write: bo
 
 async fn lock_repo(app: &App, owner: &str, name: &str) -> Result<Transaction<'static, Postgres>> {
     let mut tx = app.db.begin().await?;
+    // Membership is read again after waiting for the repository lock.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
     sqlx::query_scalar::<_, String>("SELECT name FROM repositories WHERE owner=$1 AND name=$2 FOR UPDATE")
         .bind(owner).bind(name).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     Ok(tx)
@@ -163,7 +170,7 @@ fn bootstrap_config(value: std::result::Result<String, std::env::VarError>)
 
 async fn prepare_app(db: PgPool, bootstrap_hash: Option<[u8; 32]>)
     -> std::result::Result<App, &'static str> {
-    let app = App { db, bootstrap_hash, password_jobs: Arc::new(Semaphore::new(4)) };
+    let app = App { db, bootstrap_hash, password_jobs: Arc::new(Semaphore::new(4)), sync_jobs: Arc::new(Semaphore::new(4)) };
     let (has_accounts, has_admin): (bool, bool) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM accounts), EXISTS(SELECT 1 FROM accounts WHERE is_installation_admin)"
     ).fetch_one(&app.db).await.map_err(|_| "setup state check failed")?;
@@ -258,19 +265,20 @@ async fn create_repo(State(app): State<App>, headers: HeaderMap, Json(body): Jso
     Ok((StatusCode::CREATED, Json(json!({"owner":owner,"name":body.name,"default_branch":"main"}))))
 }
 async fn list_repos(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
-    let Grant { username: owner, pat } = grant(&app, &headers).await?;
+    let Grant { username, pat } = grant(&app, &headers).await?;
     if pat.as_ref().is_some_and(|restrictions| !restrictions.allows_scope(false)) { return Err(DENIED); }
     let repositories = pat.map(|restrictions| restrictions.repositories);
-    let items: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM repositories WHERE owner=$1 AND
-         ($2::text[] IS NULL OR (owner || '/' || name)=ANY($2))
-         ORDER BY name LIMIT 100"
-    ).bind(&owner).bind(repositories).fetch_all(&app.db).await?;
-    let items: Vec<_> = items.into_iter().map(|name| json!({"owner":owner,"name":name,"default_branch":"main"})).collect();
-    Ok(Json(json!({"items":items})))
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT r.owner,r.name,CASE WHEN r.owner=$1 THEN 'owner' ELSE c.role END
+         FROM repositories r LEFT JOIN repo_collaborators c ON (r.owner,r.name)=(c.owner,c.name) AND c.username=$1 AND c.accepted
+         WHERE (r.owner=$1 OR c.username IS NOT NULL) AND ($2::text[] IS NULL OR (r.owner || '/' || r.name)=ANY($2))
+         ORDER BY (r.owner=$1) DESC,r.owner,r.name LIMIT 100"
+    ).bind(username).bind(repositories).fetch_all(&app.db).await?;
+    let items: Vec<_> = rows.into_iter().map(|(owner,name,role)| json!({"owner":owner,"name":name,"default_branch":"main","role":role})).collect();
+    Ok(([("cache-control","no-store")], Json(json!({"items":items}))))
 }
 async fn refs(State(app): State<App>, headers: HeaderMap, Path((owner,name)): Path<(String,String)>) -> Result<impl IntoResponse> {
-    owns(&app, &headers, &owner, &name, false).await?;
+    repo_collaborators::content_actor(&app.db, &headers, &owner, &name, false).await?;
     let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT branch,head FROM refs WHERE owner=$1 AND name=$2 ORDER BY branch")
         .bind(owner).bind(name).fetch_all(&app.db).await?;
     if rows.is_empty() { return Err(MISSING); }
@@ -313,7 +321,7 @@ async fn current_tree(app: &App, owner: &str, name: &str, branch: &str)
 async fn browse(State(app): State<App>, headers: HeaderMap,
     Path((owner,name)): Path<(String,String)>, query: std::result::Result<Query<BrowseQuery>, QueryRejection>)
     -> Result<impl IntoResponse> {
-    owns(&app, &headers, &owner, &name, false).await?;
+    repo_collaborators::content_actor(&app.db, &headers, &owner, &name, false).await?;
     let Query(query) = query.map_err(|_| BAD)?;
     let (branch, path) = browse_query(query, false)?;
     let (head, tree) = current_tree(&app, &owner, &name, &branch).await?;
@@ -351,7 +359,7 @@ async fn browse(State(app): State<App>, headers: HeaderMap,
 async fn blob_preview(State(app): State<App>, headers: HeaderMap,
     Path((owner,name)): Path<(String,String)>, query: std::result::Result<Query<BrowseQuery>, QueryRejection>)
     -> Result<impl IntoResponse> {
-    owns(&app, &headers, &owner, &name, false).await?;
+    repo_collaborators::content_actor(&app.db, &headers, &owner, &name, false).await?;
     let Query(query) = query.map_err(|_| BAD)?;
     let (branch, path) = browse_query(query, true)?;
     let (head, tree) = current_tree(&app, &owner, &name, &branch).await?;
@@ -441,8 +449,16 @@ fn app_router(app: App) -> Router {
         .route("/api/v1/account-invites/redeem",post(account_invites::redeem))
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::middleware::map_response(setup_no_store));
+    let collaborators = Router::new()
+        .route("/api/v1/repo-invitations",get(repo_collaborators::inbox))
+        .route("/api/v1/repos/{owner}/{name}/collaborators",get(repo_collaborators::list))
+        .route("/api/v1/repos/{owner}/{name}/collaborators/{username}",axum::routing::put(repo_collaborators::put).delete(repo_collaborators::revoke))
+        .route("/api/v1/repos/{owner}/{name}/collaboration/accept",post(repo_collaborators::accept))
+        .layer(DefaultBodyLimit::max(4096))
+        .layer(axum::middleware::map_response(setup_no_store));
     Router::new()
         .merge(invites)
+        .merge(collaborators)
         .route("/api/v1/setup/status",get(setup_status))
         .route("/api/v1/setup",post(setup).layer(axum::middleware::map_response(setup_no_store)))
         .route("/api/v1/tokens",get(list_tokens).post(create_token))
@@ -529,7 +545,7 @@ async fn snapshot_budget(
 }
 
 async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(String,String)>,Json(body):Json<Push>)->Result<Response> {
-    owns(&app,&headers,&owner,&name,true).await?;
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,true).await?;
     if validate_branch(&body.r#ref).is_err() || !valid_id(&body.new_head) ||
         body.expected_head.as_deref().is_some_and(|h|!valid_id(h)) { return Err(BAD); }
     if body.objects.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
@@ -537,12 +553,23 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
     for record in &body.objects {
         charge_bytes(&mut bytes, record.data.len(), MAX_TRANSFER).map_err(|_| TOO_LARGE)?;
     }
-    let user_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
-        .bind(&owner).fetch_one(&app.db).await?;
+    let _sync = app.sync_jobs.try_acquire().map_err(|_| busy())?;
     let mut tx = lock_repo(&app,&owner,&name).await?;
-    let old = read_ref(&mut tx,&owner,&name,&body.r#ref).await?.flatten();
+    let actor = repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,true).await?;
+    let user_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
+        .bind(&actor).fetch_one(&mut *tx).await?;
+    let reference = read_ref(&mut tx,&owner,&name,&body.r#ref).await?;
+    let is_new_ref = reference.is_none();
+    let old = reference.flatten();
     if old != body.expected_head {
         return Ok((StatusCode::CONFLICT,Json(json!({"error":{"code":"stale_ref","message":"branch changed; fetch and retry"},"head":old}))).into_response());
+    }
+    if is_new_ref {
+        // Reserve the final 100 ref slots for the owner.
+        let max = if actor == owner { MAX_OBJECTS } else { MAX_OBJECTS.saturating_sub(100) } as i64;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM refs WHERE (owner,name)=($1,$2) LIMIT $3) bounded")
+            .bind(&owner).bind(&name).bind(max).fetch_one(&mut *tx).await?;
+        if count >= max { return Err(TOO_LARGE); }
     }
     let mut incoming = BTreeMap::new();
     for record in &body.objects {
@@ -571,7 +598,7 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
         }
         let object = record.decode().map_err(|_| BAD)?;
         if let Object::Commit(c) = &object {
-            if fresh && (c.author_id != user_id || c.username != owner || c.display_name != owner) { return Err(BAD); }
+            if fresh && (c.author_id != user_id || c.username != actor || c.display_name != actor) { return Err(BAD); }
         }
         if let Object::Tree(tree) = &object {
             snapshot_budget(&mut tx, &owner, &name, tree, &incoming, &mut looked_up, &mut sizes, BAD).await?;
@@ -587,10 +614,14 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
     Ok(Json(json!({"ref":body.r#ref,"head":body.new_head})).into_response())
 }
 async fn fetch(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(String,String)>,Json(body):Json<Fetch>)->Result<impl IntoResponse> {
-    owns(&app,&headers,&owner,&name,false).await?;
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,false).await?;
     if body.wants.len() > MAX_OBJECTS || body.have.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
     if body.have.iter().any(|h|!valid_id(h)) { return Err(BAD); }
-    let mut tx = lock_repo(&app,&owner,&name).await?;
+    let _sync = app.sync_jobs.try_acquire().map_err(|_| busy())?;
+    let mut tx = app.db.begin().await?;
+    // Fetch only reads. A stable snapshot avoids holding the write lock during validation.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+    repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,false).await?;
     let refs: Vec<(String,Option<String>)> = sqlx::query_as("SELECT branch,head FROM refs WHERE owner=$1 AND name=$2 ORDER BY branch LIMIT 1001")
         .bind(&owner).bind(&name).fetch_all(&mut *tx).await?;
     if refs.len() > MAX_OBJECTS { return Err(TOO_LARGE); }
@@ -789,14 +820,18 @@ async fn create_token(State(app): State<App>, headers: HeaderMap, Json(mut body)
     body.scopes.dedup();
     body.repositories.sort();
     body.repositories.dedup();
-    let names: Vec<String> = body.repositories.iter().map(|qualified| {
+    for qualified in &body.repositories {
         let (repo_owner, name) = qualified.split_once('/').ok_or(BAD)?;
-        if repo_owner != owner || !slug(name) { return Err(MISSING); }
-        Ok(name.to_owned())
-    }).collect::<Result<_>>()?;
-    let accessible: i64 = sqlx::query_scalar("SELECT count(*) FROM repositories WHERE owner=$1 AND name=ANY($2)")
-        .bind(&owner).bind(&names).fetch_one(&app.db).await?;
-    if accessible != names.len() as i64 { return Err(MISSING); }
+        if !slug(repo_owner) || !slug(name) { return Err(MISSING); }
+    }
+    let write = body.scopes.iter().any(|scope| scope == WRITE_SCOPE);
+    let accessible: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest($2::text[]) AS selected(repo)
+         JOIN repositories r ON (r.owner,r.name)=(split_part(selected.repo,'/',1),split_part(selected.repo,'/',2))
+         WHERE r.owner=$1 OR EXISTS (SELECT 1 FROM repo_collaborators c
+              WHERE (c.owner,c.name,c.username)=(r.owner,r.name,$1) AND c.accepted AND (NOT $3 OR c.role='write'))"
+    ).bind(&owner).bind(&body.repositories).bind(write).fetch_one(&app.db).await?;
+    if accessible != body.repositories.len() as i64 { return Err(MISSING); }
     let token = format!("{PAT_PREFIX}{}", secret());
     let id = secret();
     let metadata: Value = sqlx::query_scalar(
