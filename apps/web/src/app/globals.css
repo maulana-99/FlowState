@@ -205,6 +205,10 @@ code { font-family: var(--mono); }
 .token-composer h2 { font-size: 16px; margin-bottom: 23px; }
 .account-invites { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
 .invite-list { margin: 16px 0 0; padding: 0; list-style: none; }
+.collaborator-controls { margin: 14px 0; }
+.collaborator-panel { padding: 16px; margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; }
+.collaborator-panel .form { max-width: 340px; }
+.collaborator-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .new-token { background: #22342b; border: 1px solid #466651; border-radius: 8px; padding: 16px; margin-top: 23px; }
 .new-token strong { font-size: 12px; color: var(--positive); }
 .new-token p { color: var(--ink-soft); font-size: 11px; margin: 7px 0; }

@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import Icon from "./Icon";
 import CodeContent from "./CodeContent";
 import RawFileActions from "./RawFileActions";
+import RepoCollaborators from "./RepoCollaborators";
 import { m } from "motion/react";
 import { useMotionPreference } from "./MotionEffects";
 
@@ -12,7 +13,7 @@ type Entry = { name: string; path: string; type: "directory" | "file"; blob: str
 type Browse = { repository: { owner: string; name: string }; branch: string; head: string | null; path: string; breadcrumbs: { name: string; path: string }[]; entries: Entry[] };
 type Blob = { path: string; size: number; preview: { kind: "text"; encoding: "utf-8"; content: string } | { kind: "unavailable"; reason: "binary" | "too_large" } };
 type DirectoryState = { entries: Entry[]; loading: boolean; error: string };
-type Props = { repository: Repository; token: string; onBack: () => void };
+type Props = { repository: Repository; token: string; canManage: boolean; onBack: () => void };
 
 async function getJson<T>(url: string, token: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store", signal });
@@ -23,7 +24,8 @@ async function getJson<T>(url: string, token: string, signal: AbortSignal): Prom
   return response.json() as Promise<T>;
 }
 
-export default function RepoBrowser({ repository, token, onBack }: Props) {
+export default function RepoBrowser({ repository, token, canManage, onBack }: Props) {
+  const [showCollaborators, setShowCollaborators] = useState(false);
   const reduced = useMotionPreference();
   const [branch, setBranch] = useState(repository.default_branch);
   const [branches, setBranches] = useState<string[]>([repository.default_branch]);
@@ -172,6 +174,10 @@ export default function RepoBrowser({ repository, token, onBack }: Props) {
         <div><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1><p className="browser-subtitle">Folder dan pratinjau dimuat terpisah dari branch yang dipilih.</p></div>
         <label className="branch-picker"><span>Branch</span><span className="select-control branch-control"><Icon name="branch" /><select value={branch} onChange={event => chooseBranch(event.target.value)}>{branches.map(item => <option key={item} value={item}>{item}</option>)}</select></span></label>
       </div>
+      {canManage && <div className="collaborator-controls">
+        <button type="button" className="text-button" aria-expanded={showCollaborators} onClick={() => setShowCollaborators(open => !open)}>Kelola kolaborator</button>
+        {showCollaborators && <RepoCollaborators owner={repository.owner} name={repository.name} token={token} />}
+      </div>}
       <div className="explorer-workbench">
         <nav className="browser-shell" aria-label="Tree folder dan file" aria-busy={loading}>
           <div className="browser-toolbar" ref={treeHeaderRef} tabIndex={-1}><span className="tree-root"><Icon name="folder" /> {repository.name}</span>{browse?.head && <span className="browser-head" title={browse.head}>Tree HEAD {browse.head.slice(0, 8)}</span>}</div>
