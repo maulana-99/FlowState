@@ -39,6 +39,12 @@ npm run dev -- -p 3100
 
 `DATABASE_URL` is required; do not paste its value into docs/logs. Server rejects non-loopback binds. **Startup runs SQLx migrations before listening; migration 0002 deletes existing sessions on first application.** Review schema/backup/recovery before using valuable data. `FLOWSTATE_API_URL` defaults to loopback; treat the Next rewrite as build configuration until verified otherwise. CSS fetches Google Fonts, so the UI is not fully offline. No explicit health/readiness or graceful-shutdown handler is present.
 
+## Dokploy Application
+
+Use a Dockerfile build from the repository root (`Dockerfile`, context `.`). The image runs Next.js on port `3000` and Rust on `127.0.0.1:8080` in one container; do not publish either port directly to the internet. Route only the configured HTTPS domain to container port `3000` via Dokploy. PostgreSQL must stay on the private service network. Supply `DATABASE_URL` and, for an empty database, `FORGE_BOOTSTRAP_SECRET` as runtime secrets only, never build args. No `FORGE_BIND` or `FLOWSTATE_API_URL` override is needed for this image.
+
+Before opening access, check `/api/v1/setup/status` through HTTPS and verify the ingress forwards API bodies up to 16 MiB intact and rejects larger bodies without logging credentials or content. Follow the setup ceremony below; rotate/remove the bootstrap configuration after initial setup. Deployment starts SQLx migrations automatically. Rehearse backup and restore before using valuable data. To roll back a first install, stop the Application without deleting the PostgreSQL service or volume; for later releases, check schema compatibility against the intended image first.
+
 ## First-owner setup (operator only)
 
 Before starting against an empty database, securely supply `FORGE_BOOTSTRAP_SECRET`: a CSPRNG-generated 32-byte value encoded as exactly **64 lowercase hexadecimal characters**. There is no default, automatic generation, trimming or fallback. Do not reuse an account password. Keep it out of shell history, files in this workspace, logs, screenshots, URLs and `NEXT_PUBLIC_*` variables. Use a trusted operator secret-injection mechanism and transfer it to the setup browser only over a trusted channel.

@@ -1,0 +1,17 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!apps/
+!apps/web/
+!apps/web/**
+!scripts/
+!scripts/start-container.mjs
+**/.env*
+**/.npmrc
+**/node_modules
+**/.next
+**/target
+**/*.pem
+**/*.key
