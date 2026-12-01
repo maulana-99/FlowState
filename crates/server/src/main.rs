@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use subtle::ConstantTimeEq;
 
 mod account_invites;
+mod branch_protection;
 mod repo_collaborators;
 #[cfg(test)]
 mod invite_tests;
@@ -129,18 +130,6 @@ async fn session_actor(app: &App, headers: &HeaderMap) -> Result<String> {
     if grant.pat.is_some() { return Err(DENIED); }
     Ok(grant.username)
 }
-async fn owns(app: &App, headers: &HeaderMap, owner: &str, name: &str, write: bool) -> Result<()> {
-    let grant = grant(app, headers).await.map_err(|error| {
-        if error.0 == StatusCode::UNAUTHORIZED { MISSING } else { error }
-    })?;
-    if grant.username != owner { return Err(MISSING); }
-    if let Some(pat) = grant.pat {
-        let repo = format!("{owner}/{name}");
-        if !pat.allows_scope(write) || !pat.repositories.contains(&repo) { return Err(MISSING); }
-    }
-    Ok(())
-}
-
 async fn lock_repo(app: &App, owner: &str, name: &str) -> Result<Transaction<'static, Postgres>> {
     let mut tx = app.db.begin().await?;
     // Membership is read again after waiting for the repository lock.
@@ -392,16 +381,18 @@ fn branch(value: &str) -> bool {
     validate_branch(value).is_ok()
 }
 async fn create_pr(State(app): State<App>, headers: HeaderMap, Path((owner,name)): Path<(String,String)>, Json(body): Json<NewPr>) -> Result<impl IntoResponse> {
-    owns(&app, &headers, &owner, &name, true).await?;
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,true).await?;
     if !branch(&body.source) || !branch(&body.target) || body.source == body.target ||
         body.title.trim().is_empty() || body.title.len() > 256 || body.title.chars().any(char::is_control) { return Err(BAD); }
+    let _job = app.sync_jobs.try_acquire().map_err(|_| busy())?;
     let mut tx = lock_repo(&app, &owner, &name).await?;
+    let actor = repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,true).await?;
     if read_ref(&mut tx, &owner, &name, &body.source).await?.flatten().is_none() ||
         read_ref(&mut tx, &owner, &name, &body.target).await?.is_none() { return Err(MISSING); }
     let number: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(number),0)+1 FROM pull_requests WHERE owner=$1 AND name=$2")
         .bind(&owner).bind(&name).fetch_one(&mut *tx).await?;
-    sqlx::query("INSERT INTO pull_requests(owner,name,number,source,target,title) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(&owner).bind(&name).bind(number).bind(&body.source).bind(&body.target).bind(&body.title).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO pull_requests(owner,name,number,source,target,title,creator) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&owner).bind(&name).bind(number).bind(&body.source).bind(&body.target).bind(&body.title).bind(actor).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(pr_json(number,body.source,body.target,body.title,None))))
 }
@@ -410,8 +401,11 @@ fn pr_json(number:i64,source:String,target:String,title:String,merged_head:Optio
         "status":if merged_head.is_some() {"merged"} else {"open"},"merged_head":merged_head})
 }
 async fn list_pr(State(app): State<App>, headers: HeaderMap, Path((owner,name)): Path<(String,String)>) -> Result<impl IntoResponse> {
-    owns(&app,&headers,&owner,&name,false).await?;
-    let mut tx = lock_repo(&app,&owner,&name).await?;
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,false).await?;
+    let _job = app.sync_jobs.try_acquire().map_err(|_| busy())?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+    repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,false).await?;
     let rows: Vec<(i64,String,String,String,Option<String>)> =
         sqlx::query_as("SELECT number,source,target,title,merged_head FROM pull_requests WHERE owner=$1 AND name=$2 ORDER BY number DESC LIMIT 100")
         .bind(owner).bind(name).fetch_all(&mut *tx).await?;
@@ -456,9 +450,16 @@ fn app_router(app: App) -> Router {
         .route("/api/v1/repos/{owner}/{name}/collaboration/accept",post(repo_collaborators::accept))
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::middleware::map_response(setup_no_store));
+    let protection = Router::new()
+        .route("/api/v1/repos/{owner}/{name}/branch-rule",get(branch_protection::get_rule).put(branch_protection::put_rule))
+        .route("/api/v1/repos/{owner}/{name}/prs/{number}/approval",axum::routing::put(branch_protection::approve))
+        .route("/api/v1/repos/{owner}/{name}/prs/{number}/review-file",get(branch_protection::review_file))
+        .layer(DefaultBodyLimit::max(8192))
+        .layer(axum::middleware::map_response(setup_no_store));
     Router::new()
         .merge(invites)
         .merge(collaborators)
+        .merge(protection)
         .route("/api/v1/setup/status",get(setup_status))
         .route("/api/v1/setup",post(setup).layer(axum::middleware::map_response(setup_no_store)))
         .route("/api/v1/tokens",get(list_tokens).post(create_token))
@@ -469,11 +470,11 @@ fn app_router(app: App) -> Router {
         .route("/api/v1/repos/{owner}/{name}/refs",get(refs))
         .route("/api/v1/repos/{owner}/{name}/browse",get(browse))
         .route("/api/v1/repos/{owner}/{name}/blob",get(blob_preview))
-        .route("/api/v1/repos/{owner}/{name}/prs",get(list_pr).post(create_pr))
+        .route("/api/v1/repos/{owner}/{name}/prs",get(list_pr).post(create_pr).layer(axum::middleware::map_response(setup_no_store)))
         .route("/api/v1/repos/{owner}/{name}/sync/push",post(push))
         .route("/api/v1/repos/{owner}/{name}/sync/fetch",post(fetch))
-        .route("/api/v1/repos/{owner}/{name}/prs/{number}/merge",post(merge_pr))
-        .route("/api/v1/repos/{owner}/{name}/prs/{number}",get(show_pr))
+        .route("/api/v1/repos/{owner}/{name}/prs/{number}/merge",post(merge_pr).layer(DefaultBodyLimit::max(4096)))
+        .route("/api/v1/repos/{owner}/{name}/prs/{number}",get(show_pr).layer(axum::middleware::map_response(setup_no_store)))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(app)
 }
@@ -556,6 +557,7 @@ async fn push(State(app):State<App>,headers:HeaderMap,Path((owner,name)):Path<(S
     let _sync = app.sync_jobs.try_acquire().map_err(|_| busy())?;
     let mut tx = lock_repo(&app,&owner,&name).await?;
     let actor = repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,true).await?;
+    if branch_protection::rule(&mut tx,&owner,&name,&body.r#ref).await?.is_some() { return Err(branch_protection::PROTECTED); }
     let user_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
         .bind(&actor).fetch_one(&mut *tx).await?;
     let reference = read_ref(&mut tx,&owner,&name,&body.r#ref).await?;
@@ -685,17 +687,33 @@ async fn ancestry(tx:&mut Transaction<'_,Postgres>,owner:&str,name:&str,head:&st
     }
     Ok(ancestors)
 }
-async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,number)):Path<(String,String,i64)>)->Result<Response> {
-    owns(&app,&headers,&owner,&name,true).await?;
+async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,number)):Path<(String,String,i64)>, body: axum::body::Bytes)->Result<Response> {
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,true).await?;
+    let _job = app.sync_jobs.try_acquire().map_err(|_| busy())?;
     let mut tx = lock_repo(&app,&owner,&name).await?;
-    let (source,target,title,merged_head): (String,String,String,Option<String>) =
-        sqlx::query_as("SELECT source,target,title,merged_head FROM pull_requests WHERE owner=$1 AND name=$2 AND number=$3")
+    let actor = repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,true).await?;
+    let (source,target,title,merged_head,creator): (String,String,String,Option<String>,Option<String>) =
+        sqlx::query_as("SELECT source,target,title,merged_head,creator FROM pull_requests WHERE owner=$1 AND name=$2 AND number=$3")
         .bind(&owner).bind(&name).bind(number).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+    let rule = branch_protection::rule(&mut tx,&owner,&name,&target).await?;
+    let actor = branch_protection::merger(&mut tx,&headers,&owner,rule.as_ref(),actor).await?;
+    if rule.is_none() && !body.is_empty() && !matches!(serde_json::from_slice::<Value>(&body), Ok(Value::Null)) {
+        return Err(branch_protection::STALE_REVIEW);
+    }
     if merged_head.is_some() {
         return Ok(Json(pr_json(number,source,target,title,merged_head)).into_response());
     }
     let source_head = read_ref(&mut tx,&owner,&name,&source).await?.flatten().ok_or(MISSING)?;
     let target_head = read_ref(&mut tx,&owner,&name,&target).await?.ok_or(MISSING)?;
+    if let Some(rule) = &rule {
+        let expected: branch_protection::Review = serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST,"review_snapshot_required","open the pull request and supply its current review snapshot"))?;
+        expected.validate(rule,&source_head,target_head.as_deref())?;
+        let commit = read_commit(&mut tx,&owner,&name,&source_head).await?;
+        branch_protection::check_merge(&mut tx,rule,&branch_protection::Snapshot {
+            owner:&owner,name:&name,number,source_head:&source_head,target_head:target_head.as_deref(),
+            creator:creator.as_deref(),source_author:&commit.username,
+        }).await?;
+    }
     let mut snapshot_checked = false;
     let merged = if let Some(target_head) = target_head {
         let source_history = ancestry(&mut tx,&owner,&name,&source_head).await?;
@@ -716,21 +734,25 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
                 let source_tree = read_tree(&mut tx,&owner,&name,&source_history[&source_head].tree).await?;
                 let merged_tree = match merge_trees(&base,&target_tree,&source_tree) {
                     Ok(tree) => tree,
-                    Err(paths) => return Ok((StatusCode::CONFLICT,Json(json!({"error":{"code":"merge_conflict","message":"resolve conflicts in the CLI and push the resolution"},"paths":paths}))).into_response()),
+                    Err(paths) => return Ok((StatusCode::CONFLICT,Json(json!({"error":{"code":"merge_conflict","message":"pull request has conflicts; official conflict resolution is not available"},"paths":paths}))).into_response()),
                 };
                 snapshot_budget(&mut tx, &owner, &name, &merged_tree, &BTreeMap::new(),
                     &mut BTreeSet::new(), &mut BTreeMap::new(), INTERNAL).await?;
                 snapshot_checked = true;
                 let tree = Object::Tree(merged_tree).record().map_err(|_|BAD)?;
                 let author_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE username=$1")
-                    .bind(&owner).fetch_one(&mut *tx).await?;
+                    .bind(&actor).fetch_one(&mut *tx).await?;
                 let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map_err(|_|INTERNAL)?.as_nanos().try_into().map_err(|_|INTERNAL)?;
                 let commit = Object::Commit(Commit {
                     tree: tree.id.clone(), parents:vec![target_head,source_head], author_id,
-                    username:owner.clone(),display_name:owner.clone(),timestamp,
+                    username:actor.clone(),display_name:actor.clone(),timestamp,
                     message:format!("Merge pull request {number}: {title}"),
                 }).record().map_err(|_|INTERNAL)?;
+                if rule.is_some() {
+                    let incoming = BTreeMap::from([(tree.id.clone(),&tree),(commit.id.clone(),&commit)]);
+                    branch_protection::syncable_graph(&mut tx,&owner,&name,&commit.id,&incoming).await?;
+                }
                 save_object(&mut tx,&owner,&name,&tree).await?;
                 save_object(&mut tx,&owner,&name,&commit).await?;
                 commit.id
@@ -743,6 +765,9 @@ async fn merge_pr(State(app):State<App>,headers:HeaderMap,Path((owner,name,numbe
         let result_tree = read_tree(&mut tx, &owner, &name, &result_commit.tree).await?;
         snapshot_budget(&mut tx, &owner, &name, &result_tree, &BTreeMap::new(),
             &mut BTreeSet::new(), &mut BTreeMap::new(), INTERNAL).await?;
+        if rule.is_some() {
+            branch_protection::syncable_graph(&mut tx,&owner,&name,&merged,&BTreeMap::new()).await?;
+        }
     }
     sqlx::query("UPDATE refs SET head=$4 WHERE owner=$1 AND name=$2 AND branch=$3")
         .bind(&owner).bind(&name).bind(&target).bind(&merged).execute(&mut *tx).await?;
@@ -762,16 +787,29 @@ async fn me(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoRespo
 }
 
 async fn show_pr(State(app):State<App>, headers:HeaderMap, Path((owner,name,number)):Path<(String,String,i64)>)->Result<impl IntoResponse> {
-    owns(&app,&headers,&owner,&name,false).await?;
-    let mut tx = lock_repo(&app,&owner,&name).await?;
-    let (source,target,title,merged_head): (String,String,String,Option<String>) =
-        sqlx::query_as("SELECT source,target,title,merged_head FROM pull_requests WHERE owner=$1 AND name=$2 AND number=$3")
+    repo_collaborators::content_actor(&app.db,&headers,&owner,&name,false).await?;
+    let _job = app.sync_jobs.try_acquire().map_err(|_| busy())?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+    let actor = repo_collaborators::locked_content_actor(&mut tx,&headers,&owner,&name,false).await?;
+    let (source,target,title,merged_head,creator): (String,String,String,Option<String>,Option<String>) =
+        sqlx::query_as("SELECT source,target,title,merged_head,creator FROM pull_requests WHERE owner=$1 AND name=$2 AND number=$3")
         .bind(&owner).bind(&name).bind(number).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let mut result = pr_json(number,source.clone(),target.clone(),title,merged_head.clone());
     if merged_head.is_none() {
         let source_head = read_ref(&mut tx,&owner,&name,&source).await?.flatten().ok_or(MISSING)?;
         let target_head = read_ref(&mut tx,&owner,&name,&target).await?.flatten();
         let source_commit = read_commit(&mut tx,&owner,&name,&source_head).await?;
+        if let Some(rule) = branch_protection::rule(&mut tx,&owner,&name,&target).await? {
+            result["review"] = branch_protection::review_json(&mut tx,&rule,&branch_protection::Snapshot {
+                owner:&owner,name:&name,number,source_head:&source_head,target_head:target_head.as_deref(),
+                creator:creator.as_deref(),source_author:&source_commit.username,
+            },&actor).await?;
+            if token_hash(&headers)?.0 {
+                result["review"]["can_approve"] = json!(false);
+                result["review"]["can_merge"] = json!(false);
+            }
+        }
         let source_tree = read_tree(&mut tx,&owner,&name,&source_commit.tree).await?;
         let target_tree = if let Some(head) = target_head {
             let target_commit = read_commit(&mut tx,&owner,&name,&head).await?;

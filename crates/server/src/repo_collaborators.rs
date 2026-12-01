@@ -168,15 +168,17 @@ pub(super) async fn revoke(
     let mut tx = lock_repo(&app, &owner, &name).await?;
     let removed =
         sqlx::query("DELETE FROM repo_collaborators WHERE (owner,name,username)=($1,$2,$3)")
-            .bind(owner)
-            .bind(name)
-            .bind(username)
+            .bind(&owner)
+            .bind(&name)
+            .bind(&username)
             .execute(&mut *tx)
             .await?
             .rows_affected();
     if removed == 0 {
         return Err(MISSING);
     }
+    sqlx::query("DELETE FROM pr_approvals WHERE (owner,name,username)=($1,$2,$3)")
+        .bind(owner).bind(name).bind(username).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

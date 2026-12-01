@@ -5,10 +5,11 @@ import Icon from "./Icon";
 import CodeContent from "./CodeContent";
 import RawFileActions from "./RawFileActions";
 import RepoCollaborators from "./RepoCollaborators";
+import RepoPullRequests, { RepoBranchSettings } from "./RepoPullRequests";
 import { m } from "motion/react";
 import { useMotionPreference } from "./MotionEffects";
 
-type Repository = { owner: string; name: string; default_branch: string };
+type Repository = { owner: string; name: string; default_branch: string; role?: "owner" | "read" | "write" };
 type Entry = { name: string; path: string; type: "directory" | "file"; blob: string | null };
 type Browse = { repository: { owner: string; name: string }; branch: string; head: string | null; path: string; breadcrumbs: { name: string; path: string }[]; entries: Entry[] };
 type Blob = { path: string; size: number; preview: { kind: "text"; encoding: "utf-8"; content: string } | { kind: "unavailable"; reason: "binary" | "too_large" } };
@@ -25,10 +26,14 @@ async function getJson<T>(url: string, token: string, signal: AbortSignal): Prom
 }
 
 export default function RepoBrowser({ repository, token, canManage, onBack }: Props) {
-  const [showCollaborators, setShowCollaborators] = useState(false);
+  const [view, setView] = useState<"code" | "pulls" | "settings">("code");
+  const [settingsView, setSettingsView] = useState<"collaborators" | "branches">("collaborators");
+  const canWrite = canManage || repository.role === "write";
   const reduced = useMotionPreference();
   const [branch, setBranch] = useState(repository.default_branch);
   const [branches, setBranches] = useState<string[]>([repository.default_branch]);
+  const [refsStatus, setRefsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [refsRevision, setRefsRevision] = useState(0);
   const [selectedFile, setSelectedFile] = useState("");
   const [browse, setBrowse] = useState<Browse | null>(null);
   const [directories, setDirectories] = useState(new Map<string, DirectoryState>());
@@ -57,13 +62,22 @@ export default function RepoBrowser({ repository, token, canManage, onBack }: Pr
   const base = `/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
   const currentBlob = blob?.path === selectedFile ? blob : null;
 
+  function refreshBranches() {
+    setRefsStatus("loading");
+    setRefsRevision(current => current + 1);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     getJson<{ refs: Record<string, string | null> }>(`${base}/refs`, token, controller.signal)
-      .then(result => setBranches(Object.keys(result.refs)))
-      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Branch tidak dapat dibaca."); });
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setBranches(Object.keys(result.refs));
+        setRefsStatus("ready");
+      })
+      .catch(() => { if (!controller.signal.aborted) setRefsStatus("error"); });
     return () => controller.abort();
-  }, [base, token]);
+  }, [base, token, refsRevision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -169,22 +183,38 @@ export default function RepoBrowser({ repository, token, canManage, onBack }: Pr
 
   return (
     <section className="repo-browser" aria-label={`Isi repo ${repository.owner}/${repository.name}`}>
-      <div className="repo-browser-top"><button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button><div className="repo-clone-tools"><span className="browser-private"><Icon name="shield" /> Repo privat</span><details><summary className="text-button">Clone repo</summary><div className="repo-clone-panel"><p>Gunakan CLI FlowState dengan server dan token yang sudah dikonfigurasi.</p><code>{cloneCommand}</code><button className="text-button" type="button" onClick={copyCloneCommand}>Salin perintah clone</button><span role="status">{cloneNotice}</span></div></details></div></div>
-      <div className="browser-title-row">
-        <div><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1><p className="browser-subtitle">Folder dan pratinjau dimuat terpisah dari branch yang dipilih.</p></div>
+      <header className="repo-context">
+        <div className="repo-browser-top"><button type="button" className="browser-back" onClick={onBack}><Icon name="arrowLeft" /> Semua repo</button><span className="browser-private"><Icon name="shield" /> Privat</span></div>
+        <div className="repo-identity"><p className="repository-owner">{repository.owner} /</p><h1>{repository.name}</h1></div>
+        <nav className="repo-navigation" aria-label="Navigasi repo">
+          <button type="button" aria-current={view === "code" ? "page" : undefined} onClick={() => setView("code")}><Icon name="terminal" /> Code</button>
+          <button type="button" aria-current={view === "pulls" ? "page" : undefined} onClick={() => setView("pulls")}><Icon name="branch" /> Pull requests</button>
+          {canManage && <button type="button" aria-current={view === "settings" ? "page" : undefined} onClick={() => setView("settings")}><Icon name="shield" /> Settings</button>}
+        </nav>
+      </header>
+      {view === "pulls" ? <RepoPullRequests base={base} token={token} branches={branches} refsStatus={refsStatus} refreshBranches={refreshBranches} isOwner={canManage} canWrite={canWrite} onMerged={() => {
+        setSelectedFile(""); setBlob(null); setTreeRevision(current => current + 1);
+      }} /> : view === "settings" && canManage ? <div className="repo-settings">
+        <nav className="repo-settings-nav" aria-label="Pengaturan repo">
+          <button type="button" className="text-button" aria-current={settingsView === "collaborators" ? "page" : undefined} onClick={() => setSettingsView("collaborators")}>Collaborators</button>
+          <button type="button" className="text-button" aria-current={settingsView === "branches" ? "page" : undefined} onClick={() => setSettingsView("branches")}>Branches</button>
+        </nav>
+        <div className="repo-settings-content">
+          {settingsView === "collaborators" ? <RepoCollaborators owner={repository.owner} name={repository.name} token={token} /> : <RepoBranchSettings base={base} token={token} branches={branches} refsStatus={refsStatus} refreshBranches={refreshBranches} />}
+        </div>
+      </div> : <>
+      <div className="repo-code-tools">
         <label className="branch-picker"><span>Branch</span><span className="select-control branch-control"><Icon name="branch" /><select value={branch} onChange={event => chooseBranch(event.target.value)}>{branches.map(item => <option key={item} value={item}>{item}</option>)}</select></span></label>
+        <div className="repo-clone-tools"><details><summary className="text-button">Clone repo</summary><div className="repo-clone-panel"><p>Gunakan CLI FlowState dengan server dan token yang sudah dikonfigurasi.</p><code>{cloneCommand}</code><button className="text-button" type="button" onClick={copyCloneCommand}>Salin perintah clone</button><span role="status">{cloneNotice}</span></div></details></div>
       </div>
-      {canManage && <div className="collaborator-controls">
-        <button type="button" className="text-button" aria-expanded={showCollaborators} onClick={() => setShowCollaborators(open => !open)}>Kelola kolaborator</button>
-        {showCollaborators && <RepoCollaborators owner={repository.owner} name={repository.name} token={token} />}
-      </div>}
+      {refsStatus === "error" && <p className="message error" role="alert">Daftar branch tidak dapat dimuat. <button type="button" className="text-button" onClick={refreshBranches}>Muat ulang branch</button></p>}
       <div className="explorer-workbench">
         <nav className="browser-shell" aria-label="Tree folder dan file" aria-busy={loading}>
           <div className="browser-toolbar" ref={treeHeaderRef} tabIndex={-1}><span className="tree-root"><Icon name="folder" /> {repository.name}</span>{browse?.head && <span className="browser-head" title={browse.head}>Tree HEAD {browse.head.slice(0, 8)}</span>}</div>
           {treeNotice && <p className="tree-status" role="status">{treeNotice}</p>}
           {error && <p className="browser-message browser-error" role="alert">{error}</p>}
           {loading && <p className="browser-message" role="status">Memuat isi repo…</p>}
-          {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>Buat commit pertama lewat CLI, lalu push ke branch {branch}.</p></div> : browse.entries.length === 0 ? <p className="browser-message">Belum ada file.</p> : <div className="browser-entries">{renderEntries(browse.entries)}</div>)}
+          {!loading && browse && (browse.head === null ? <div className="browser-empty"><Icon name="folder" /><h2>Repo ini masih kosong.</h2><p>{canWrite ? `Buat commit pertama lewat CLI, lalu push ke branch ${branch} jika tidak dilindungi.` : "Belum ada commit yang bisa kamu baca di branch ini."}</p></div> : browse.entries.length === 0 ? <p className="browser-message">Belum ada file.</p> : <div className="browser-entries">{renderEntries(browse.entries)}</div>)}
         </nav>
         {selectedFile ? <section className="file-preview" aria-label={`Pratinjau ${selectedFile}`}>
           <div className="file-preview-heading"><div><p className="preview-label">Pratinjau file</p><m.h2 key={selectedFile} initial={reduced ? false : { opacity: .6, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : .16 }}>{selectedFile}</m.h2></div><button type="button" onClick={() => { setSelectedFile(""); setBlob(null); }} aria-label="Tutup pratinjau"><Icon name="close" /></button></div>
@@ -196,6 +226,7 @@ export default function RepoBrowser({ repository, token, canManage, onBack }: Pr
           {currentBlob && <p className="file-size">{new Intl.NumberFormat("id-ID").format(currentBlob.size)} byte</p>}
         </section> : <section className="preview-placeholder" aria-label="Pratinjau file"><Icon name="file" /><h2>Pilih file untuk mulai membaca.</h2><p>Folder tetap terbuka saat kamu membaca.<br />Pilih file dari tree untuk melihat isinya.</p><span>Snapshot branch <code>{branch}</code></span></section>}
       </div>
+      </>}
     </section>
   );
 }
