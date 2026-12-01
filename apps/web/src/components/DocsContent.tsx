@@ -53,7 +53,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
         <h2 id="docs-mulai-title">Mulai cepat</h2>
         <ol className="docs-steps">
           <li><strong>Buat repo.</strong> Buka <em>Repo → Repo baru</em>. Nama memakai huruf kecil, angka, <code>-</code> atau <code>_</code>, diawali huruf/angka, maksimal 63 karakter.</li>
-          <li><strong>Buat token CLI.</strong> Buka <em>Akses</em>, isi nama perangkat, pilih repo, izin token, dan masa berlaku. Salin secret saat itu juga karena hanya ditampilkan sekali.</li>
+          <li><strong>Buat token CLI.</strong> Buka <em>Akses → Buat token</em>, isi nama perangkat, pilih repo, izin token, dan masa berlaku. Salin secret saat itu juga karena hanya ditampilkan sekali.</li>
           <li><strong>Atur server dan token di terminal.</strong> Masukkan token lewat input tersembunyi agar tidak tersimpan di riwayat shell. Ganti alamat server dengan alamat dari pengelola. Variabel hanya berlaku di jendela terminal tersebut.
             <p className="docs-label">PowerShell (Windows PowerShell 5.1 atau 7)</p>
             <Command label="Contoh PowerShell">{"$env:FORGE_SERVER = \"https://alamat-flowstate-anda\"\n$secret = Read-Host \"Token FlowState\" -AsSecureString\n$env:FORGE_TOKEN = [Net.NetworkCredential]::new(\"\", $secret).Password\nRemove-Variable secret"}</Command>
@@ -119,7 +119,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
         <h2 id="docs-web-title">Fitur web</h2>
         <ul>
           <li>Pilih repo, lalu branch, untuk menjelajah folder dan membaca file teks dengan pewarnaan sintaks.</li>
-          <li><em>Salin isi</em> dan <em>Unduh raw pratinjau</em> tersedia untuk file teks yang dapat dipratinjau.</li>
+          <li><em>Salin isi</em> dan <em>Unduh teks</em> tersedia untuk file teks yang dapat dipratinjau.</li>
           <li><em>Clone repo</em> menyalin perintah <code>flow clone</code> untuk repo yang sedang dibuka.</li>
           <li>Unduh ZIP repo serta unduh file biner atau file besar belum tersedia.</li>
         </ul>
@@ -141,7 +141,7 @@ export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUM
           </table>
         </div>
         <ul>
-          <li>Semua repo bersifat privat. Pemilik bisa mengundang akun internal lewat Kelola kolaborator. Penerima membuka Undangan repo di workspace dan memilih Terima. Write dapat push ke semua branch, termasuk main; proteksi branch belum tersedia.</li>
+          <li>Semua repo bersifat privat. Pemilik bisa mengundang akun internal lewat Settings → Collaborators. Penerima membuka Inbox di workspace dan memilih Terima. Write bisa push ke branch yang tidak dilindungi. Pemilik dapat mewajibkan PR, approval, dan merger tertentu lewat Settings → Branches.</li>
           <li>Repo yang tidak ada dan repo yang tidak boleh diakses sama-sama menghasilkan <code>resource not found</code>.</li>
           <li>Symlink dan reparse point tidak didukung di workspace.</li>
         </ul>

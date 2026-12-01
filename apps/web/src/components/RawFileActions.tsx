@@ -35,7 +35,7 @@ export default function RawFileActions({ path, content }: Props) {
   return <div className="raw-file-actions">
     <div role="group" aria-label="Aksi file">
       <button className="text-button" type="button" onClick={copy}>Salin isi</button>
-      <button className="text-button" type="button" onClick={download}>Unduh raw pratinjau</button>
+      <button className="text-button" type="button" onClick={download} title="Mengunduh teks yang ditampilkan di pratinjau">Unduh teks</button>
     </div>
     <span role="status">{message}</span>
   </div>;

@@ -28,8 +28,9 @@ export default function RepoCollaborators({ owner, name, token }: { owner: strin
   const [role, setRole] = useState<Role>("read");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [inviting, setInviting] = useState(false);
 
-  async function change(user: string, access: Role | null) {
+  async function change(user: string, access: Role | null, isInvite = false) {
     if (busy || !items) return;
     setBusy(true);
     setError("");
@@ -37,8 +38,10 @@ export default function RepoCollaborators({ owner, name, token }: { owner: strin
     try {
       await request(`${url}/${encodeURIComponent(user)}`, token, access
         ? { method: "PUT", body: JSON.stringify({ role: access }) } : { method: "DELETE" });
-      setNotice(access ? `Akses ${roleLabel(access)} disimpan untuk ${user}.` : `Akses ${user} dicabut.`);
-      if (user === username && access) setUsername("");
+      setNotice(isInvite ? `Undangan untuk ${user} dibuat. Akses aktif setelah diterima.` : access ? `Akses ${roleLabel(access)} disimpan untuk ${user}.` : `Akses ${user} dicabut.`);
+      if (isInvite) {
+        setUsername(""); setRole("read"); setInviting(false);
+      }
       refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Perubahan akses gagal.");
@@ -51,27 +54,35 @@ export default function RepoCollaborators({ owner, name, token }: { owner: strin
       setError("Username ini sudah ada dalam daftar. Ubah aksesnya dari daftar kolaborator.");
       return;
     }
-    void change(username, role);
+    void change(username, role, true);
   }
 
   return <section className="token-composer collaborator-panel" aria-label="Kolaborator repo" aria-busy={busy}>
-    <h2>Kolaborator</h2>
-    <p className="fine-print">Undang akun internal. Write dapat push ke semua branch, termasuk main. Proteksi branch belum tersedia.</p>
-    <form className="form" onSubmit={invite}>
-      <label htmlFor="collaborator-user">Username</label>
-      <input id="collaborator-user" required maxLength={63} pattern={"[a-z0-9][a-z0-9_\\-]*"} value={username} onChange={e => setUsername(e.target.value)} disabled={busy || !items} />
-      <label htmlFor="collaborator-role">Akses</label>
-      <span className="select-control"><select id="collaborator-role" value={role} onChange={e => setRole(e.target.value === "write" ? "write" : "read")} disabled={busy || !items}><option value="read">Read</option><option value="write">Write</option></select></span>
-      <button className="primary-button compact" disabled={busy || !items}>Undang</button>
-    </form>
+    <div className="repo-section-heading">
+      <h2>Kolaborator{items && <span className="section-count">{items.length}</span>}</h2>
+      <button type="button" className={inviting ? "text-button" : "primary-button compact"} aria-expanded={inviting} disabled={busy} onClick={() => { setNotice(""); setInviting(open => !open); }}>{inviting ? "Batal" : "Undang kolaborator"}</button>
+    </div>
+    <p className="fine-print">Kelola siapa yang bisa membaca atau mengubah repo ini. Undangan belum memberi akses sampai penerima menyetujuinya.</p>
+    {inviting && <form className="form repo-action-form" onSubmit={invite}>
+      <label htmlFor="collaborator-user">Username akun internal</label>
+      <input id="collaborator-user" required maxLength={63} pattern={"[a-z0-9][a-z0-9_\\-]*"} value={username} onChange={e => setUsername(e.target.value)} disabled={busy || !items} autoFocus />
+      <label htmlFor="collaborator-role">Izin repo</label>
+      <span className="select-control"><select id="collaborator-role" value={role} aria-describedby="collaborator-role-help" onChange={e => setRole(e.target.value === "write" ? "write" : "read")} disabled={busy || !items}><option value="read">Read</option><option value="write">Write</option></select></span>
+      <p className="fine-print" id="collaborator-role-help">{role === "read" ? "Read: buka, clone, dan pull repo." : "Write: semua izin Read, ditambah push ke branch yang tidak dilindungi."}</p>
+      <button className="primary-button compact" disabled={busy || !items}>Kirim undangan</button>
+    </form>}
     {error && <p role="alert" className="message error">{error} {!items && <button type="button" className="text-button" onClick={() => { setError(""); refresh(); }}>Muat ulang</button>}</p>}
     {notice && <p role="status" className="message success">{notice}</p>}
     {items === null ? (!error && <p role="status">Memuat kolaborator…</p>) : items.length === 0 ? <p className="fine-print">Belum ada kolaborator.</p> : <ul className="invite-list">
       {items.map(item => <li className="token-row" key={item.username}>
-        <div><strong>{item.username}</strong><p>{roleLabel(item.role)} · {item.accepted ? "Aktif" : "Menunggu konfirmasi"}</p></div>
+        <div><strong>{item.username}</strong><p>{roleLabel(item.role)} · {item.accepted ? "Aktif" : "Menunggu penerimaan"}</p></div>
         <div className="collaborator-actions">
-          <button type="button" className="text-button" disabled={busy} onClick={() => change(item.username, item.role === "write" ? "read" : "write")} aria-label={`Ubah akses ${item.username} ke ${item.role === "write" ? "Read" : "Write"}`}>Jadikan {item.role === "write" ? "Read" : "Write"}</button>
-          <button type="button" className="revoke-button" disabled={busy} onClick={() => change(item.username, null)} aria-label={`Cabut akses ${item.username}`}>Cabut</button>
+          <button type="button" className="text-button" disabled={busy} onClick={() => {
+            if (item.role === "write" || window.confirm(`Berikan izin Write kepada ${item.username} di ${owner}/${name}? Write mengizinkan push ke branch yang tidak dilindungi.`)) void change(item.username, item.role === "write" ? "read" : "write");
+          }} aria-label={`Ubah akses ${item.username} ke ${item.role === "write" ? "Read" : "Write"}`}>Jadikan {item.role === "write" ? "Read" : "Write"}</button>
+          <button type="button" className="revoke-button" disabled={busy} onClick={() => {
+            if (window.confirm(`${item.accepted ? "Cabut akses" : "Batalkan undangan"} ${item.username} ke ${owner}/${name}?`)) void change(item.username, null);
+          }} aria-label={`${item.accepted ? "Cabut akses" : "Batalkan undangan"} ${item.username}`}>{item.accepted ? "Cabut akses" : "Batalkan undangan"}</button>
         </div>
       </li>)}
     </ul>}
@@ -94,12 +105,14 @@ export function RepoInvitationInbox({ token, onAccepted }: { token: string; onAc
     } catch { setError("Undangan tidak dapat diterima. Mungkin sudah diganti atau dicabut."); }
     finally { refresh(); setBusy(false); }
   }
-  if (!error && !notice && !items?.length) return null;
   return <section className="collaborator-panel" aria-labelledby="repo-invites-title" aria-busy={busy}>
-    <h2 id="repo-invites-title">Undangan repo</h2>
-    {error && <p className="message error" role="alert">{error} {!items && <button type="button" className="text-button" onClick={() => { setError(""); refresh(); }}>Muat ulang</button>}</p>}
+    <div className="repo-section-heading">
+      <h2 id="repo-invites-title">Menunggu tanggapan{items && <span className="section-count">{items.length}</span>}</h2>
+      <button type="button" className="text-button" disabled={busy || (!items && !error)} onClick={() => { setError(""); refresh(); }}>Muat ulang</button>
+    </div>
+    {error && <p className="message error" role="alert">{error}</p>}
     {notice && <p className="message success" role="status">{notice}</p>}
-    {!!items?.length && <ul className="invite-list">{items.map(item => <li className="token-row" key={item.invite_id}>
+    {!items ? !error && <p className="fine-print" role="status">Memuat undangan…</p> : items.length === 0 ? <p className="fine-print">Belum ada undangan repo. Undangan dari pemilik repo akan muncul di sini.</p> : <ul className="invite-list">{items.map(item => <li className="token-row" key={item.invite_id}>
       <div><strong>{item.owner}/{item.name}</strong><p>{roleLabel(item.role)}</p></div>
       <button className="text-button" type="button" disabled={busy} onClick={() => accept(item)} aria-label={`Terima undangan ${item.owner}/${item.name}`}>Terima</button>
     </li>)}</ul>}
