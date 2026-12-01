@@ -1,47 +1,61 @@
-# FlowState — flat developer workspace
+# FlowState — Termix-style workspace
 
 ## Direction and authority
 
-The owner requested a full frontend redesign using Termix and Coolify as references, replacing the earlier Finder/smoky-glass direction. Dockge, VS Code and One Dark Pro were rejected as design references. “Rezoframe” is the owner's label for the direction, not a verified industry classification. Reference research is local-only under ignored docs/ui-preview/; this file remains usable on a fresh clone.
+The owner explicitly selected https://demo.termix.site/ and requested closer adoption, not another interpretation of a generic dark dashboard. The live reference was inspected at desktop size: full-height narrow icon rail, persistent contextual library, flush bordered panels, compact monospace type, blue-grey surfaces, purple selection and nearly square controls. This supersedes the previous padded, system-sans Termix/Coolify interpretation. Preserve FlowState's own mark, content and working forge features; do not copy Termix branding or invent its server-management features.
+
+This is an operating interface, not a marketing page. Compact task hierarchy and data visibility take precedence over ornamental cards, oversized headings, floating navigation or animation. No gradients, glass, glow, decorative illustrations or simulated activity.
 
 ## Composition
 
-Edge-to-edge workbench with a compact identity/context header, explicitly labeled icon rail, contextual repository library, and main task canvas. No hover-expanded rail or glass overlays. The rail separates Repositories, Inbox (repo invitations), CLI access, installation administration (admin only), and Docs. The repository library stays with the repository list and shows `owner/repo` plus the current role. Opening a repository replaces the library; its own navigation separates Code, Pull requests, and owner-only Settings. Settings separates Collaborators from Branches. In-place navigation retains the browser's memory-only session.
+- A 44px full-height rail contains the FlowState home button, Repositories, Inbox, CLI access, installation administration (admin only), and Docs. Desktop icons have accessible labels and native title tooltips. Narrow screens show small visible labels. Logout and the account initial sit at the bottom. The rail scrolls on short viewports so every action remains reachable.
+- The repository library is 244px (220px below 1200px), with a compact title, local search, owner/role metadata and account footer. It remains visible while a repo is open so switching repositories does not require returning to the inventory. The active entry is indicated by background, a fine purple edge and `aria-current`.
+- A 42px task toolbar names the actual destination or selected `owner / repo`. Workspace navigation stays in-page and retains the memory-only session. The home control is a button, not a page reload.
+- The repository overview uses a flush summary strip, quick actions, repo inventory and a contextual CLI/workspace column. Counts come only from the loaded repositories and token metadata: total, owned, shared and tokens. No fabricated uptime, health, recent activity or repository statistics. The clone example uses an accessible loaded repo and contains no credentials.
+- Lists are the default; grid remains available. The repository creation form appears only after Repo baru. Local search, clearing an empty filter, roles, owner/name distinction, default branches and empty states remain available.
+- An open repository retains Code, Pull requests and owner-only Settings. Settings separates Collaborators from Branches. The existing tree, preview, PR and branch-rule behaviors remain intact.
 
-Repositories initially use a compact list; grid remains available. Both show actual name, owner and default branch. Search remains local metadata filtering, including the mobile search. Repo creation remains disclosed by Repo baru. Repository illustrations are now simple static glyphs, not animated Finder folders. Empty, loading, error and retry states retain their existing behavior.
+The repository overview is implemented in `src/components/RepositoryOverview.tsx`; session, API and application state remain in `src/app/page.tsx`. Canonical styling is `src/app/globals.css`; shared icons are `src/components/Icon.tsx`.
 
-Auth uses one focused panel at a time: login, activation by invitation, or operator-only installation setup. A failed installation status check shows a connection retry instead of guessing the right form. Collaborator, token, account-invitation and PR creation start from their inventory, then reveal a form on explicit action. Branch settings show the current rule before editing. PR detail replaces its list and states why merge is blocked. Secrets remain once-only disclosures; a clipboard failure does not hide them.
+## Tokens and typography
 
-## Tokens and responsive behavior
+| Role | Value |
+| --- | --- |
+| Canvas | `#282c34` |
+| Rail/library/fields | `#21252b` |
+| Hover/raised surface | `#2f343d` |
+| Separators | `#3d414b` |
+| Primary text | `#d7dce5` |
+| Secondary text | `#abb2bf` |
+| Muted text | `#a0a9b8` |
+| Purple selection/action text | `#cd9bff` |
+| Selection background | `#a855f71a` |
+| Keyboard focus | `#61afef` |
 
-Canonical rules: src/app/globals.css. Canvas #12141b, surface #191b23, borders #30323e, text #ececf1, secondary #c8c9d3, muted #a3a5b5, accent #c4a4ff. Primary action uses #7541ce with white text. Solid neutral planes and fine separators replace blur, gradient backdrops and luminous folder illustrations. Small 4–7px corner radii, compact header and rows. System sans for UI and existing local monospace for code/paths; no external font or dependency added.
+The canvas, sidebar and separator colors match the inspected reference. Text/selection colors are lightened for readability. A shared local JetBrains Mono variable font supplies UI and code typography, matching the live reference's typeface. UI is generally 10–12px, page titles 16–22px; controls use 2px corners and thin borders rather than rounded cards. Primary actions use a purple outline/tint, not a saturated solid slab. Auth, docs, settings, invitations and PRs inherit the same language.
 
-The library collapses at <=760px while search and explicitly labeled rail remain available. Explorer stacks file navigation and preview; it does not hide the file list. Names and notices wrap; code scrolls inside its own pane. Native controls, keyboard focus, reduced-motion and forced-colors handling remain. This is not an accessibility-conformance claim.
+`public/fonts/jetbrains-mono-latin-variable.woff2` is the unmodified Latin variable font served by the reference at `https://demo.termix.site/assets/jetbrains-mono-latin-wght-normal-B9CIFXIH.woff2`. It is redistributed under SIL OFL 1.1 with `public/fonts/OFL-JetBrainsMono.txt`, obtained from the Google Fonts JetBrains Mono directory. The font is served locally with `font-display: swap`; there are no runtime third-party font requests or new package dependencies. The Docker runtime stage copies `public/` as well as Next's standalone/static output so the font and its license are included. Cascadia Code, Consolas and generic monospace are fallbacks.
 
-## Dropdown controls
+## Responsive and input behavior
 
-Branch, repository allowlist and token expiry share solid bordered selects, monospace values, purple focus/selection and a decorative arrow inset 16–17px from the right edge. A wrapper reserves 42px trailing space; the branch control also includes a decorative branch icon. Native select semantics and change handlers remain unchanged. Browsers supporting `appearance: base-select` also receive styled option popups; other browsers retain their OS picker. No custom combobox keyboard implementation or dependency is introduced.
+At <=1200px the overview's contextual column moves below the inventory, becoming two panels side by side. At <=900px summary cells form two columns. At <=760px the library collapses, but inventory search and visibly labeled rail navigation remain available. At <=540px quick actions and contextual panels stack. Explorer stacks navigation and preview on narrow screens rather than hiding the tree. Names, role metadata and notices wrap; code scrolls inside its own pane. The account panel remains focused and usable at 320px.
 
-## Code preview colors
+Use native buttons, inputs, selects and form validation. Focus rings, reduced motion, forced-colors treatment and scrollable code remain. Short-height rail overflow must be checked independently of ordinary mobile width. This is not an accessibility-conformance claim.
 
-Text previews get editor-style token colors for TS/TSX/JS/JSX, JSON, CSS, HTML/SVG, Markdown, shell, Rust, Go, YAML and TOML. Prism 1.30.0 (owner-requested dependency) tokenizes only; output is React text nodes, never HTML injection. Prism auto-highlighting is disabled (`Prism.manual = true`). The highlighter chunk loads lazily; failure, unknown extensions, >32 KiB content or >6000 tokens fall back to plain text. The 32 KiB input cap bounds work but is not a measured worst-case CPU guarantee. Repository content is never executed.
-
-## Copy and download
-
-File actions copy or download the same UTF-8 text as the loaded preview, without syntax markup. They are not available for binary, oversized or failed previews. The preview is branch-based, not pinned to the tree's HEAD. The repo header exposes the CLI clone command without origin or credentials; the operator configures those separately. ZIP download is not available.
-
-## Documentation
-
-One static guide (`DocsContent`) is shown two ways: a **Docs** rail destination inside the workspace (in-place view, wide canvas without the repository library, so the in-memory session survives) and a public `/docs` route linked from login. The workspace does not link to `/docs` because leaving the page would drop the session. Content covers behavior available in the same build and states the limits (private repos, protected merge in web, no ZIP). Command examples read tokens via hidden input; never put a real token in examples. Keep it in sync with the CLI/server when behavior changes.
+Branch, repository allowlist and expiry controls retain native select semantics with an inset decorative arrow and reserved trailing space. Browsers supporting `appearance: base-select` get a matching popup; others retain the OS picker. No custom combobox or dependency is introduced.
 
 ## Preserved contracts
 
-No backend/API/schema/credentials-storage changes. Bearer session and PAT values remain React-memory-only. Setup validation, bootstrap header/clearing/recovery, PAT limits and once-only disclosure stay unchanged. Existing browser/account limitations are not closed by visual redesign. Resource/security/production gates remain separate.
+No backend/API/schema or credential-storage changes. Sessions and PAT values stay in React memory. Setup validation, bootstrap clearing/recovery, token restrictions, revocation warnings and once-only disclosure remain unchanged. A clipboard failure must not hide a secret. Auth shows one active flow at a time; failed installation status exposes retry rather than guessing setup versus login.
 
-Existing Motion for React dependency and supporting motion wrappers remain, respecting reduced motion; no dependency migration or new animation feature is part of this change. The old RepositoryFolder component remains unused for now rather than being removed incidentally.
+Prism 1.30.0 remains a lazy tokenizer that returns React text nodes, never HTML injection. Existing unknown-language, 32KiB input and 6000-token fallbacks remain. Repository content is never executed. Copy/download acts only on loaded UTF-8 previews. Clone uses the custom `flow` CLI, not Git; ZIP remains unavailable.
 
-## Verification boundary
+`DocsContent` is shared between the in-place Docs destination and public `/docs`. Workspace navigation must not link to `/docs` because leaving the page drops its session. Existing Motion wrappers remain bounded and reduced-motion-aware; no new animation feature or package is introduced. The unused legacy RepositoryFolder component remains untouched.
 
-Run npm run build from apps/web and the existing native Node request/account tests from the repository root. Verify rendered login, repositories (list/grid/filter/composer), explorer and CLI access at desktop and narrow widths with clearly synthetic API fixtures when backend services are not provisioned. Synthetic fixtures are visual/frontend evidence, not backend E2E. Record actual results separately; these instructions are not a claim that checks ran.
+## Verification and integration boundary
 
-Rollback: revert only the relevant frontend and design documentation changes. Do not reset the worktree or revert earlier API, migration, or deployment changes. No deployment is authorized by this document.
+Run `npm run build` from `apps/web`, plus the existing native Node request/account tests. Inspect actual login, repo list/grid/filter/composer, explorer, CLI, PR/settings and docs at desktop and narrow widths using clearly synthetic data when no backend is provisioned. Also check short landscape viewports and keyboard access to Logout. Synthetic browser checks are frontend evidence, not real-backend E2E or production acceptance.
+
+The design branch starts at `7cd50ab` from the pending protected-branches PR #14, not the older main UI. Integration depends on that PR; do not accidentally include its migrations/backend changes as part of this visual delta. No deployment or migration is authorized.
+
+Rollback: revert only this frontend/design/font delta. Preserve prior protected-branch, API, migration and deployment work. Do not reset the worktree or delete branches.

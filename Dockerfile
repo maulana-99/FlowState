@@ -20,6 +20,7 @@ RUN groupadd -g 1001 forge && useradd -u 1001 -g forge -M forge
 COPY --from=api-build /src/target/release/forge-server /usr/local/bin/forge-server
 COPY --from=web-build /src/.next/standalone/ ./
 COPY --from=web-build /src/.next/static/ ./.next/static/
+COPY --from=web-build /src/public/ ./public/
 RUN install -d -o node -g node .next/cache
 COPY scripts/start-container.mjs /app/start-container.mjs
 EXPOSE 3000

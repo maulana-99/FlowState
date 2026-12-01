@@ -32,16 +32,16 @@ function Command({ children, label }: { children: string; label: string }) {
   return <pre className="docs-code" tabIndex={0} role="region" aria-label={label}><code>{children}</code></pre>;
 }
 
-type Props = { headingId?: string; eyebrow?: string };
+type Props = { headingId?: string };
 
-export default function DocsContent({ headingId = "docs-title", eyebrow = "DOKUMENTASI" }: Props) {
+export default function DocsContent({ headingId = "docs-title" }: Props) {
   return <div className="docs-layout">
     <nav className="docs-toc" aria-label="Daftar isi dokumentasi">
       <p>Daftar isi</p>
       <ol>{sections.map(([id, title]) => <li key={id}><a href={`#${id}`}>{title}</a></li>)}</ol>
     </nav>
     <article className="docs-article" aria-labelledby={headingId}>
-      <header className="page-heading docs-heading"><div><p className="page-eyebrow">{eyebrow}</p><h1 id={headingId}>Dokumentasi FlowState</h1><p>Panduan memakai web dan CLI <code>flow</code> untuk repo privat.</p></div></header>
+      <header className="page-heading docs-heading"><div><h1 id={headingId}>Dokumentasi FlowState</h1><p>Panduan memakai web dan CLI <code>flow</code> untuk repo privat.</p></div></header>
 
       <section id="docs-pengantar" aria-labelledby="docs-pengantar-title">
         <h2 id="docs-pengantar-title">Pengantar</h2>
