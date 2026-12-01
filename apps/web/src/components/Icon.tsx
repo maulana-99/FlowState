@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 
 type IconProps = SVGProps<SVGSVGElement>;
-type IconName = "repository" | "folder" | "file" | "arrowUpRight" | "arrowLeft" | "close" | "plus" | "branch" | "shield" | "terminal" | "key" | "chevronRight" | "arrowRight" | "book" | "inbox";
+type IconName = "repository" | "folder" | "file" | "arrowUpRight" | "arrowLeft" | "close" | "plus" | "branch" | "shield" | "terminal" | "key" | "chevronRight" | "arrowRight" | "book" | "inbox" | "search" | "grid" | "list" | "logout";
 
 export default function Icon({ name, ...props }: IconProps & { name: IconName }) {
   const paths: Record<IconName, React.ReactNode> = {
@@ -20,6 +20,10 @@ export default function Icon({ name, ...props }: IconProps & { name: IconName })
     key: <><circle cx="8" cy="9" r="5" /><path d="m12 13 7 7 3-3-2-2-2 2M5 8h.01" /></>,
     book: <><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2V5Z" /><path d="M4 20a2 2 0 0 0 2 2h13v-4M9 7h6M9 11h4" /></>,
     inbox: <path d="M3 13l4-7h10l4 7v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5Zm0 0h6l1 2h4l1-2h6" />,
+    search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,
+    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
+    list: <><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1" /></>,
+    logout: <><path d="M9 4H4v16h5M10 12h11m-4-4 4 4-4 4" /></>,
   };
   return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" {...props}>{paths[name]}</svg>;
 }

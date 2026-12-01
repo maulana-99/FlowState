@@ -2,12 +2,13 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import RepoBrowser from "../components/RepoBrowser";
+import RepositoryOverview from "../components/RepositoryOverview";
 import { RepoInvitationInbox } from "../components/RepoCollaborators";
 import AccountInvites from "../components/AccountInvites";
 import InviteRegistration from "../components/InviteRegistration";
 import DocsContent from "../components/DocsContent";
 import Icon from "../components/Icon";
-import { AuthEmblem, MotionButton, MotionForm, MotionSection, MotionSelection, RepositoryTile } from "../components/MotionEffects";
+import { AuthEmblem, MotionButton, MotionForm, MotionSection, MotionSelection } from "../components/MotionEffects";
 import { request } from "./request";
 import { submitAccount as submitAccountRequest } from "./account-submission";
 import { FlowStateMark } from "../components/FlowStateMark";
@@ -65,7 +66,7 @@ export default function Home() {
   const retryButton = useRef<HTMLButtonElement>(null);
   const retryingSetup = useRef(false);
   const signedInUsername = workspaceReady ? user?.username : undefined;
-  const showLibrary = !selectedRepository && workspaceView === "repositories";
+  const showLibrary = workspaceView === "repositories";
   const showAdministration = workspaceView === "administration" && !selectedRepository && canManageInvites;
 
   const clearSession = useCallback(() => {
@@ -282,11 +283,6 @@ export default function Home() {
   return (
     <main className={`app-shell${user ? " is-workspace" : " is-auth"}${selectedRepository ? " has-open-repository" : user && !showLibrary ? " is-wide-canvas" : ""}`}>
       <a className="skip-link" href="#workspace-content">Lewati ke konten</a>
-      {user && <header className="app-header">
-        <a className="brand" href="/" aria-label="FlowState beranda"><span className="brand-mark" aria-hidden="true"><FlowStateMark /></span>flowstate<span className="brand-period">.</span></a>
-        <span className="header-context">{selectedRepository ? `${selectedRepository.owner} / ${selectedRepository.name}` : viewLabel[workspaceView]}</span>
-        <div className="header-trailing"><span className="self-hosted"><Icon name="shield" /> Self-hosted</span>{user && <button className="text-button" onClick={logout}>Keluar</button>}</div>
-      </header>}
 
       {!user ? <section className="account-stage" id="workspace-content" tabIndex={-1}>
         {setupRequired === null ? setupStatusError ? <section className="account-card" aria-labelledby="connection-title">
@@ -327,6 +323,7 @@ export default function Home() {
         </>}
       </section> : <div className="workspace-layout">
         <aside className="navigation-rail" aria-label="Navigasi utama">
+          <button type="button" className="rail-brand" title="FlowState · Beranda" aria-label="FlowState beranda" onClick={() => navigate("repositories")}><FlowStateMark /></button>
           <nav aria-label="Workspace">
             <button className={`rail-link${workspaceView === "repositories" ? " active" : ""}`} title="Repositori" aria-label="Repositori" aria-current={workspaceView === "repositories" ? "page" : undefined} onClick={() => navigate("repositories")}><Icon name="repository" /><span className="rail-label">Repo</span>{workspaceView === "repositories" && <MotionSelection />}</button>
             <button className={`rail-link${workspaceView === "invitations" ? " active" : ""}`} title="Undangan repo" aria-label="Undangan repo" aria-current={workspaceView === "invitations" ? "page" : undefined} onClick={() => navigate("invitations")}><Icon name="inbox" /><span className="rail-label">Inbox</span>{workspaceView === "invitations" && <MotionSelection />}</button>
@@ -334,33 +331,28 @@ export default function Home() {
             {canManageInvites && <button className={`rail-link${workspaceView === "administration" ? " active" : ""}`} title="Administrasi" aria-label="Administrasi" aria-current={workspaceView === "administration" ? "page" : undefined} onClick={() => navigate("administration")}><Icon name="shield" /><span className="rail-label">Admin</span>{workspaceView === "administration" && <MotionSelection />}</button>}
             <button className={`rail-link${workspaceView === "docs" ? " active" : ""}`} title="Dokumentasi" aria-label="Dokumentasi" aria-current={workspaceView === "docs" ? "page" : undefined} onClick={() => navigate("docs")}><Icon name="book" /><span className="rail-label">Docs</span>{workspaceView === "docs" && <MotionSelection />}</button>
           </nav>
-          <span className="avatar" title={user.username} aria-label={`Pemilik: ${user.username}`}>{user.username.slice(0, 1).toUpperCase()}</span>
+          <div className="rail-footer"><button type="button" className="rail-link" onClick={logout} title="Keluar" aria-label="Keluar"><Icon name="logout" /><span className="rail-label">Keluar</span></button><span className="avatar" title={user.username} aria-label={`Akun: ${user.username}`}>{user.username.slice(0, 1).toUpperCase()}</span></div>
         </aside>
         {showLibrary && <aside className="library-sidebar" aria-label="Daftar repositori">
-          <div className="library-owner"><strong>{user.username}</strong><span>Workspace pribadi</span></div>
-          <label className="repository-search"><Icon name="repository" /><span className="sr-only">Cari repositori</span><input value={repositoryFilter} onChange={event => setRepositoryFilter(event.target.value)} placeholder="Cari repositori…" type="search" /></label>
-          <div className="library-heading"><span>Repositori</span><span>{repositories.length}</span></div>
-          <nav aria-label="Repositori">{filteredRepositories.map(repo => <button className="library-repository" key={`${repo.owner}/${repo.name}`} onClick={() => { setWorkspaceView("repositories"); setSelectedRepository(repo); }} aria-label={`Buka repo ${repo.owner}/${repo.name}`}><Icon name="folder" /><span className="library-repository-info"><span>{repo.owner}/{repo.name}</span><small>{repoRole(repo, user.username)}</small></span></button>)}</nav>
+          <div className="library-title"><Icon name="repository" /><strong>Repositori</strong><span>{repositories.length}</span></div>
+          <label className="repository-search"><Icon name="search" /><span className="sr-only">Cari repositori</span><input value={repositoryFilter} onChange={event => setRepositoryFilter(event.target.value)} placeholder="Cari repositori…" type="search" /></label>
+          <div className="library-heading"><span>Semua repositori</span><code>{filteredRepositories.length}</code></div>
+          <nav aria-label="Repositori">{filteredRepositories.map(repo => <button className={`library-repository${selectedRepository?.owner === repo.owner && selectedRepository.name === repo.name ? " active" : ""}`} key={`${repo.owner}/${repo.name}`} onClick={() => { setWorkspaceView("repositories"); setSelectedRepository(repo); }} aria-label={`Buka repo ${repo.owner}/${repo.name}`} aria-current={selectedRepository?.owner === repo.owner && selectedRepository.name === repo.name ? "page" : undefined}><Icon name="folder" /><span className="library-repository-info"><strong>{repo.name}</strong><span>{repo.owner} · {repoRole(repo, user.username)}</span></span><Icon name="chevronRight" /></button>)}</nav>
           {filteredRepositories.length === 0 && <p className="library-empty">{repositories.length === 0 ? "Belum ada repositori." : "Tidak ada hasil."}</p>}
-          <div className="library-foot"><Icon name="shield" /><span>Private workspace</span><code>forge-v1</code></div>
+          <div className="library-foot"><span className="avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span><span><strong>{user.username}</strong><small>Workspace pribadi</small></span><Icon name="shield" /></div>
         </aside>}
         <div className="work-area" id="workspace-content" ref={workAreaRef} tabIndex={-1}>
+          <header className="workspace-toolbar"><div className="workspace-location"><Icon name={selectedRepository ? "repository" : workspaceView === "access" ? "key" : workspaceView === "docs" ? "book" : workspaceView === "invitations" ? "inbox" : workspaceView === "administration" ? "shield" : "grid"} /><span>{selectedRepository ? `${selectedRepository.owner} / ${selectedRepository.name}` : viewLabel[workspaceView]}</span></div><span className="toolbar-brand">flowstate</span><span className="self-hosted"><Icon name="shield" /> Self-hosted</span></header>
+          <div className="workspace-content">
           {error && <p className="message error" role="alert">{error}</p>}
           {notice && <p className="message success" role="status">{notice}</p>}
-          {selectedRepository ? <RepoBrowser key={`${selectedRepository.owner}/${selectedRepository.name}`} repository={selectedRepository} token={token} canManage={selectedRepository.owner === user.username} onBack={() => setSelectedRepository(null)} /> : workspaceView === "repositories" ? <MotionSection className="repository-home" aria-labelledby="repositories-title">
-            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / REPOSITORI</p><h1 id="repositories-title">Repositori</h1><p>Kelola repo privat dan jelajahi kodemu.</p></div><MotionButton className="primary-button compact" ref={repoToggleRef} onClick={() => setShowRepositoryForm(value => !value)} aria-expanded={showRepositoryForm} aria-controls="repo-composer" disabled={busy}>{showRepositoryForm ? "Batal" : "Repo baru"}<Icon name={showRepositoryForm ? "close" : "plus"} /></MotionButton></div>
-            {showRepositoryForm && <MotionForm className="repo-composer" id="repo-composer" onSubmit={createRepository}><div><label htmlFor="repo-name">Nama repo baru</label><p>Privat dan hanya dapat diakses olehmu.</p></div><div className="inline-form"><input id="repo-name" value={repoName} onChange={event => setRepoName(event.target.value.toLowerCase())} pattern={"[a-z0-9][a-z0-9_\\-]*"} maxLength={63} required placeholder="nama-repo" autoFocus /><MotionButton className="dark-button" disabled={busy}>Buat repo<Icon name="plus" /></MotionButton></div></MotionForm>}
-            <div className="mobile-repository-search"><label className="repository-search"><Icon name="repository" /><span className="sr-only">Cari repositori</span><input value={repositoryFilter} onChange={event => setRepositoryFilter(event.target.value)} placeholder="Cari repositori…" type="search" /></label></div>
-            <div className="repository-collection">
-              <div className="collection-heading"><h2>Repo yang bisa kamu akses <span>{filteredRepositories.length}</span></h2><div className="view-switch" aria-label="Tampilan repositori"><button aria-pressed={repositoryLayout === "grid"} onClick={() => setRepositoryLayout("grid")}>Grid</button><button aria-pressed={repositoryLayout === "list"} onClick={() => setRepositoryLayout("list")}>Daftar</button></div></div>
-              {filteredRepositories.length === 0 ? <div className="repository-empty"><Icon name="folder" /><h2>{repositories.length === 0 ? "Ruang untuk ide pertamamu." : "Belum ketemu."}</h2><p>{repositories.length === 0 ? "Buat repo privat, lalu mulai dari terminal." : "Coba nama repositori yang lain."}</p></div> : <div className={`repository-grid${repositoryLayout === "list" ? " as-list" : ""}`}>{filteredRepositories.map(repo => <RepositoryTile key={`${repo.owner}/${repo.name}`} className="repo-row" onClick={() => setSelectedRepository(repo)} aria-label={`Buka repo ${repo.owner}/${repo.name}`}><span className="folder-glyph" aria-hidden="true"><Icon name="repository" /></span><span className="repo-card-name"><strong>{repo.name}</strong><span>{repo.owner}{repoRole(repo, user.username) && ` · ${repoRole(repo, user.username)}`}</span></span><span className="repo-card-branch"><Icon name="branch" /><code>{repo.default_branch}</code></span><span className="repo-card-private"><Icon name="shield" /> Privat</span><span className="repo-card-arrow"><Icon name="arrowUpRight" /></span></RepositoryTile>)}</div>}
-            </div>
-            <div className="workspace-hint"><Icon name="terminal" /><p>Bangun dari terminal. Jelajahi di sini.</p><button onClick={() => navigate("access")}>Hubungkan CLI <Icon name="arrowUpRight" /></button></div>
-          </MotionSection> : workspaceView === "docs" ? <DocsContent headingId="workspace-docs-title" eyebrow="WORKSPACE / DOKUMENTASI" /> : workspaceView === "invitations" ? <MotionSection className="workspace-settings" aria-labelledby="inbox-title">
-            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / INBOX</p><h1 id="inbox-title">Undangan repo</h1><p>Undangan dari pemilik repo yang bisa kamu terima.</p></div></div>
+          {selectedRepository ? <RepoBrowser key={`${selectedRepository.owner}/${selectedRepository.name}`} repository={selectedRepository} token={token} canManage={selectedRepository.owner === user.username} onBack={() => setSelectedRepository(null)} /> : workspaceView === "repositories" ? <RepositoryOverview repositories={repositories} username={user.username} tokenCount={personalTokens.length} filter={repositoryFilter} onFilterChange={setRepositoryFilter} layout={repositoryLayout} onLayoutChange={setRepositoryLayout} onOpen={setSelectedRepository} onCreate={() => setShowRepositoryForm(value => !value)} onAccess={() => navigate("access")} onDocs={() => navigate("docs")} creating={showRepositoryForm} busy={busy} createButtonRef={repoToggleRef}>
+            {showRepositoryForm && <MotionForm className="repo-composer" id="repo-composer" onSubmit={createRepository}><div><label htmlFor="repo-name">Nama repo baru</label><p>Repo baru hanya dapat diakses olehmu sampai kamu mengundang kolaborator.</p></div><div className="inline-form"><input id="repo-name" value={repoName} onChange={event => setRepoName(event.target.value.toLowerCase())} pattern={"[a-z0-9][a-z0-9_\\-]*"} maxLength={63} required placeholder="nama-repo" autoFocus /><MotionButton className="dark-button" disabled={busy}>Buat repo<Icon name="plus" /></MotionButton></div></MotionForm>}
+          </RepositoryOverview> : workspaceView === "docs" ? <DocsContent headingId="workspace-docs-title" /> : workspaceView === "invitations" ? <MotionSection className="workspace-settings" aria-labelledby="inbox-title">
+            <div className="page-heading"><div><h1 id="inbox-title">Undangan repo</h1><p>Undangan dari pemilik repo yang bisa kamu terima.</p></div></div>
             <RepoInvitationInbox token={token} onAccepted={() => refreshRepositories(token)} />
           </MotionSection> : showAdministration ? null : <MotionSection className="access-home" aria-labelledby="cli-title">
-            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / AKSES</p><h1 id="cli-title">Token CLI</h1><p>Akses yang kamu pilih. Untuk perangkat yang kamu percaya.</p></div></div>
+            <div className="page-heading"><div><h1 id="cli-title">Token CLI</h1><p>Akses yang kamu pilih. Untuk perangkat yang kamu percaya.</p></div></div>
             <div className="access-layout"><div className="access-explainer"><Icon name="terminal" /><h2>Dari terminal ke workspace-mu.</h2><p>Satu token berlaku untuk repo dan izin yang dipilih. Read bisa clone dan pull; Write juga bisa push bila akun masih punya izin tulis.</p><ol><li>Buat token untuk perangkatmu.</li><li>Simpan sebagai <code>FORGE_TOKEN</code>.</li><li>Clone repo lewat CLI FlowState.</li></ol><p className="fine-print">Secret hanya ditampilkan saat dibuat. Simpan di password manager atau secret lokal, bukan di dalam repo.</p></div>
               <section className="access-controls token-inventory" aria-labelledby="tokens-title">
                 <div className="repo-section-heading"><h2 id="tokens-title">Token aktif <span>{personalTokens.length}</span></h2>
@@ -380,9 +372,10 @@ export default function Home() {
             </div>
           </MotionSection>}
           {canManageInvites && <section hidden={!showAdministration} className="workspace-settings" aria-labelledby="admin-title">
-            <div className="page-heading"><div><p className="page-eyebrow">WORKSPACE / ADMIN"</p><h1 id="admin-title">Administrasi</h1><p>Kelola akses akun ke instalasi FlowState. Izin repo dikelola terpisah oleh pemilik repo.</p></div></div>
+            <div className="page-heading"><div><h1 id="admin-title">Administrasi</h1><p>Kelola akses akun ke instalasi FlowState. Izin repo dikelola terpisah oleh pemilik repo.</p></div></div>
             <AccountInvites token={token} active={showAdministration} />
           </section>}
+          </div>
         </div>
       </div>}
     </main>

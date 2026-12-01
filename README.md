@@ -37,7 +37,7 @@ npm run build
 npm run dev -- -p 3100
 ```
 
-`DATABASE_URL` is required; do not paste its value into docs/logs. Server rejects non-loopback binds. **Startup runs SQLx migrations before listening; migration 0002 deletes existing sessions on first application.** Review schema/backup/recovery before using valuable data. `FLOWSTATE_API_URL` defaults to loopback; treat the Next rewrite as build configuration until verified otherwise. CSS fetches Google Fonts, so the UI is not fully offline. No explicit health/readiness or graceful-shutdown handler is present.
+`DATABASE_URL` is required; do not paste its value into docs/logs. Server rejects non-loopback binds. **Startup runs SQLx migrations before listening; migration 0002 deletes existing sessions on first application.** Review schema/backup/recovery before using valuable data. `FLOWSTATE_API_URL` defaults to loopback; treat the Next rewrite as build configuration until verified otherwise. The UI serves its bundled JetBrains Mono font locally; no third-party font request is required. No explicit health/readiness or graceful-shutdown handler is present.
 
 ## Dokploy Application
 
